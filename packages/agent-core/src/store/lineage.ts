@@ -513,6 +513,10 @@ export class LineageRepo {
     projectPath: string;
     provider: ProviderKind;
     model?: string;
+    /** The fork's initial per-thread picker knobs, when its caller already
+     *  knows them. Written with the row rather than through a later selection
+     *  change, so a brand-new fork does not gain a spurious change mark. */
+    selection?: StoredThreadMeta["selection"];
     createdAt: number;
     title?: string;
     sourceThreadId: string;
@@ -536,12 +540,16 @@ export class LineageRepo {
     const db = this.dbh.handle();
     if (!db) return false;
     try {
+      const selectionJson =
+        input.selection && Object.keys(input.selection).length > 0
+          ? JSON.stringify(input.selection)
+          : null;
       const insertThread = db.prepare(
         `INSERT INTO threads (
            thread_id, project_path, provider, model, created_at, last_activity_at,
            title, source_thread_id, fork_context_json, relationship_to_parent, request_id,
-           branch, env_mode, worktree_path, requested_branch)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           model_selection_json, branch, env_mode, worktree_path, requested_branch)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
       const insertBlock = db.prepare(
         `INSERT INTO blocks (block_id, thread_id, role, turn_id, text, state, at, ended_at, attachments_json, effort, model, source, sender_json)
@@ -569,6 +577,7 @@ export class LineageRepo {
             JSON.stringify(input.forkContext),
             input.lineage.relationshipToParent ?? null,
             input.requestId ?? null,
+            selectionJson,
             input.branch ?? null,
             input.envMode ?? null,
             input.worktreePath ?? null,
