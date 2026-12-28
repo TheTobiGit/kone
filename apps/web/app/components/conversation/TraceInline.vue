@@ -73,11 +73,16 @@ const described = computed(() => [
   color: var(--ink-soft);
 }
 
-/* The numbers stay one run: a narrow column breaks before the families, never
-   inside a fact. */
+/* Each fact stays one run; a narrow column breaks between facts. */
 .ti-core {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  row-gap: 1px;
+  max-width: 100%;
+  min-width: 0;
+}
+.ti-fact {
   white-space: nowrap;
 }
 .ti-fact + .ti-fact::before {
