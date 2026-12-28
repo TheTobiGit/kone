@@ -389,6 +389,26 @@ describe("createHandoffThread to the same provider and model", () => {
     expect(store.threadForkContext("t-src")).toBeNull();
   });
 
+  test("the target effort and mode become the continuation's initial selection", async () => {
+    await seedSource();
+    const { createHandoffThread } = await import("./handoff.js");
+    const { getConversationStore } = await import("./ConversationStore.js");
+    const store = getConversationStore();
+
+    const result = createHandoffThread({
+      requestId: "r-same-selection",
+      threadId: "h-same-selection",
+      sourceThreadId: "t-src",
+      kind: "handoff",
+      target: { provider: "codex", model: "gpt-x", effort: "high", mode: "full-access" },
+    });
+    expect(result.status).toBe("created");
+    expect(store.threadMeta("h-same-selection")?.selection).toEqual({
+      effort: "high",
+      mode: "full-access",
+    });
+  });
+
   test("an omitted target model inherits the source's own on the same provider", async () => {
     await seedSource();
     const { createHandoffThread } = await import("./handoff.js");

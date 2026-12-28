@@ -10,6 +10,7 @@ import type {
   HandoffCut,
   ProviderKind,
   StoredThread,
+  StoredThreadMeta,
   ThreadLineage,
 } from "./types.js";
 import { copyTurnStamp, isContinuationForkContext, nonBlank } from "./types.js";
@@ -246,10 +247,10 @@ export function createHandoffThread(input: CreateHandoffInput): CreateHandoffRes
     requestId: input.requestId,
     importedBlocks: buildHandoffImportedBlocks(source, input),
     // The handoff continues the same task where the source worked — branch,
-    // worktree and all. The per-thread picker snapshot (effort/tier/window)
-    // is deliberately NOT carried: it names the source provider's knobs in
-    // the source provider's vocabulary, and the target starts on its own
-    // defaults plus the chosen model.
+    // worktree and all. The source's per-thread picker snapshot is deliberately
+    // NOT inherited: it names the source provider's knobs in the source
+    // provider's vocabulary. Explicit target knobs become the new thread's
+    // initial selection below.
     branch: source.branch ?? null,
     envMode: source.envMode ?? null,
     worktreePath: source.worktreePath ?? null,
@@ -260,6 +261,10 @@ export function createHandoffThread(input: CreateHandoffInput): CreateHandoffRes
   // back to the provider default instead of a foreign id.
   const provider: ProviderKind = input.target.provider;
   if (targetModel) forkInput.model = targetModel;
+  const selection: NonNullable<StoredThreadMeta["selection"]> = {};
+  if (input.target.effort) selection.effort = input.target.effort;
+  if (input.target.mode) selection.mode = input.target.mode;
+  if (Object.keys(selection).length > 0) forkInput.selection = selection;
   const written = store.writeForkThread(forkInput);
   if (!written) {
     // A concurrent duplicate (the threadExists check raced) reads as a
