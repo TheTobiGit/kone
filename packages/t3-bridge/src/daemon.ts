@@ -708,7 +708,7 @@ class KoneT3Backend {
         states.set(step, status);
         continue;
       }
-      if (text(stage.id) === "setup-script" && status !== "running" && status !== "failed") continue;
+      if (text(stage.id) === "setup-script" && status !== "failed") continue;
       states.set(step, status);
       const event = {
         ...base,
