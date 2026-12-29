@@ -101,6 +101,22 @@ export function t3RuntimeItem(item: Wire): Wire | null {
   }
 }
 
+
+export function t3CompactionRecords(projection: Wire): Wire[] {
+  const source = asArray(projection?.visibleTurnItems).length > 0
+    ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
+    : asArray(projection?.turnItems);
+  return source
+    .filter((item) => text(item.type) === "compaction" && text(item.status) === "completed")
+    .sort((left, right) => (Number(left.ordinal) || 0) - (Number(right.ordinal) || 0))
+    .map((item) => ({
+      threadId: text(projection?.thread?.id),
+      at: isoMs(item.completedAt ?? item.updatedAt ?? item.startedAt),
+      beforeTokens: typeof item.beforeTokenCount === "number" ? item.beforeTokenCount : null,
+      afterTokens: typeof item.afterTokenCount === "number" ? item.afterTokenCount : null,
+    }));
+}
+
 export function t3ProjectionBlocks(projection: Wire): Wire[] {
   const source = asArray(projection.visibleTurnItems).length > 0
     ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)

@@ -12,7 +12,7 @@ import {
   t3ReasoningDescriptor,
   type T3BridgeProviderKind as ProviderKind,
 } from "@kone/t3-client/providerSurface";
-import { t3InternalPreparationItem, t3ItemStatus, t3ProjectionBlocks, t3RuntimeItem } from "@kone/t3-client/threadSurface";
+import { t3CompactionRecords, t3InternalPreparationItem, t3ItemStatus, t3ProjectionBlocks, t3RuntimeItem } from "@kone/t3-client/threadSurface";
 import { t3QueuedTurnRows } from "@kone/t3-client/queueSurface";
 import { t3TurnTraces } from "@kone/t3-client/traceSurface";
 
@@ -993,6 +993,10 @@ class KoneT3Backend {
   }
 
 
+  async compactions(threadId: string): Promise<Wire[]> {
+    return t3CompactionRecords(await this.projection(threadId));
+  }
+
   async turnTraces(threadId: string): Promise<Wire[]> {
     return t3TurnTraces(await this.projection(threadId), (instanceId) => this.canonicalProvider(instanceId));
   }
@@ -1357,8 +1361,8 @@ class KoneT3Backend {
         ...this.baseEvent(threadId, provider),
         type: "thread.state.changed",
         state: "compacted",
-        beforeTokens: item.beforeTokens ?? null,
-        afterTokens: item.afterTokens ?? null,
+        beforeTokens: item.beforeTokenCount ?? null,
+        afterTokens: item.afterTokenCount ?? null,
       });
       return;
     }
@@ -1470,6 +1474,8 @@ class KoneT3Backend {
         return await this.storedThread(text(args[0]));
       case "agent.history.threadPage":
         return await this.threadPage(text(args[0]), asObject(args[1]));
+      case "agent.history.compactions":
+        return await this.compactions(text(args[0]));
       case "agent.history.turnTraces":
         return await this.turnTraces(text(args[0]));
       case "agent.history.search":

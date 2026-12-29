@@ -189,6 +189,12 @@ export function createT3KoneAgentApiParts(
           () => call<void>("agent.history.setVisited", [threadId, at]),
         )
       : (threadId, at) => call("agent.history.setVisited", [threadId, at]),
+    compactions: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.compactions(threadId),
+          () => call("agent.history.compactions", [threadId]),
+        )
+      : (threadId) => call("agent.history.compactions", [threadId]),
     turnTraces: directBackend
       ? (threadId) => directOrDaemon(
           () => directBackend.turnTraces(threadId),

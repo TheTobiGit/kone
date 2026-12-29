@@ -10,6 +10,7 @@ import {
   t3InternalPreparationItem,
   t3ItemStatus,
   t3ProjectionBlocks,
+  t3CompactionRecords,
   t3RuntimeItem,
 } from "@kone/t3-client/threadSurface";
 import { t3QueuedTurnRows } from "@kone/t3-client/queueSurface";
@@ -763,6 +764,10 @@ export class T3DirectKoneBackend {
   }
 
 
+  async compactions(threadId: string): Promise<Wire[]> {
+    return t3CompactionRecords(await this.projection(threadId));
+  }
+
   async turnTraces(threadId: string): Promise<Wire[]> {
     return t3TurnTraces(await this.projection(threadId), (instanceId) => this.canonicalProvider(instanceId));
   }
@@ -1127,8 +1132,8 @@ export class T3DirectKoneBackend {
         ...this.baseEvent(threadId, provider),
         type: "thread.state.changed",
         state: "compacted",
-        beforeTokens: item.beforeTokens ?? null,
-        afterTokens: item.afterTokens ?? null,
+        beforeTokens: item.beforeTokenCount ?? null,
+        afterTokens: item.afterTokenCount ?? null,
       });
       return;
     }
