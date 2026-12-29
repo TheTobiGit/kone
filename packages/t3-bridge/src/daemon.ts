@@ -901,6 +901,7 @@ class KoneT3Backend {
   private async storedThread(threadId: string): Promise<Wire | null> {
     const projection = await this.maybeProjection(threadId);
     if (!projection) return null;
+    await this.subscribeThread(threadId);
     await this.ensureShell();
     const shell = this.threadMeta(threadId);
     const mergedThread = { ...asObject(projection.thread), ...shell };
