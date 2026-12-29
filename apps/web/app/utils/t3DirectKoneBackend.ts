@@ -15,6 +15,7 @@ import {
 } from "@kone/t3-client/threadSurface";
 import { t3QueuedTurnRows } from "@kone/t3-client/queueSurface";
 import { t3TurnTraces } from "@kone/t3-client/traceSurface";
+import { t3WorkspaceStep, t3WorktreeSetupSnapshot } from "@kone/t3-client/worktreeSurface";
 
 import type { T3DirectRpcClient } from "~/utils/t3DirectRpcClient";
 
@@ -70,6 +71,9 @@ export class T3DirectKoneBackend {
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly threadMessages = new Map<string, Map<string, Wire>>();
   private readonly threadHistory = new Map<string, { cursor: string | null; hasMore: boolean }>();
+  private readonly worktreeSetups = new Map<string, Wire | null>();
+  private readonly worktreeStepStates = new Map<string, Map<string, string>>();
+  private readonly subscribedWorktreeSetups = new Set<string>();
   private readonly subscribedThreads = new Set<string>();
   private readonly runStates = new Map<string, Map<string, string>>();
   private readonly runOrdering = new Map<string, Map<string, { position: number; ordinal: number }>>();
@@ -424,6 +428,7 @@ export class T3DirectKoneBackend {
     const prompt = this.inlineReferences(text(input.input), asArray(input.attachments));
     const selection = this.modelSelection(session, input);
     if (existingBefore) await this.subscribeThread(threadId);
+    if (session.workspace?.mode === "worktree") await this.watchWorktreeSetup(threadId).catch(() => undefined);
 
     let projection: Wire;
     if (!existingBefore) {
@@ -498,6 +503,75 @@ export class T3DirectKoneBackend {
 
   private activeRun(projection: Wire): Wire | undefined {
     return asArray(projection?.runs).find((run) => LIVE_RUN_STATUSES.has(text(run.status)));
+  }
+
+  private async watchWorktreeSetup(threadId: string): Promise<void> {
+    if (this.subscribedWorktreeSetups.has(threadId)) return;
+    this.subscribedWorktreeSetups.add(threadId);
+    try {
+      await this.rpc.subscribe(
+        "subscribeWorktreeSetup",
+        { threadId },
+        (values) => {
+          for (const value of values) this.handleWorktreeSetupValue(threadId, value);
+        },
+      );
+    } catch (error) {
+      this.subscribedWorktreeSetups.delete(threadId);
+      throw error;
+    }
+  }
+
+  private handleWorktreeSetupValue(threadId: string, value: Wire): void {
+    if (value === null) {
+      this.worktreeSetups.set(threadId, null);
+      return;
+    }
+    const snapshot = t3WorktreeSetupSnapshot(value);
+    this.worktreeSetups.set(threadId, snapshot);
+    const provider = this.providerForThread(this.threadMeta(threadId));
+    const base = this.baseEvent(threadId, provider);
+    this.emit({ ...base, type: "thread.worktree.setup", snapshot });
+    let states = this.worktreeStepStates.get(threadId);
+    if (!states) {
+      states = new Map();
+      this.worktreeStepStates.set(threadId, states);
+    }
+    for (const stage of asArray(snapshot.stages)) {
+      const step = t3WorkspaceStep(stage.id);
+      if (!step) continue;
+      const status = text(stage.status, "pending");
+      if (states.get(step) === status) continue;
+      if (status === "pending") {
+        states.set(step, status);
+        continue;
+      }
+      if (text(stage.id) === "setup-script" && status !== "running" && status !== "failed") continue;
+      states.set(step, status);
+      const event = {
+        ...base,
+        type: "thread.workspace.progress",
+        step,
+        state: status === "running" ? "running" : status === "failed" ? "failed" : "done",
+      };
+      if (status === "failed") {
+        this.emit({ ...event, error: text(stage.detail) || text(snapshot.error) || "Workspace setup failed" });
+      } else if (status !== "running" && text(stage.detail)) {
+        this.emit({ ...event, note: text(stage.detail) });
+      } else {
+        this.emit(event);
+      }
+    }
+  }
+
+  async worktreeSetup(threadId: string): Promise<Wire | null> {
+    await this.watchWorktreeSetup(threadId).catch(() => undefined);
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+      if (this.worktreeSetups.has(threadId)) return this.worktreeSetups.get(threadId) ?? null;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return null;
   }
 
   async cancelWorkspace(threadId: string): Promise<void> {

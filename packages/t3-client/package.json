@@ -19,6 +19,10 @@
     "./traceSurface": {
       "types": "./src/traceSurface.ts",
       "default": "./src/traceSurface.ts"
+    },
+    "./worktreeSurface": {
+      "types": "./src/worktreeSurface.ts",
+      "default": "./src/worktreeSurface.ts"
     }
   },
   "scripts": {
