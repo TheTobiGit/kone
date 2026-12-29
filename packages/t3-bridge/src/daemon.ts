@@ -451,7 +451,7 @@ class KoneT3Backend {
     return {
       type: "worktree",
       ...(text(session.workspace.branch) ? { branch: text(session.workspace.branch) } : {}),
-      ...(text(session.workspace.base) ? { baseRef: text(session.workspace.base) } : {}),
+      baseRef: text(session.workspace.base) || "HEAD",
     };
   }
 
