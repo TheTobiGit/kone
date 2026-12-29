@@ -572,6 +572,15 @@ class KoneT3Backend {
         }
       }
     } else {
+      const desiredRuntimeMode = this.runtimeMode(input.mode ?? session.mode);
+      if (text(this.threadMeta(threadId).runtimeMode) !== desiredRuntimeMode) {
+        await this.rpc.call("orchestration.dispatchCommand", {
+          type: "thread.runtime-mode.set",
+          commandId: randomUUID(),
+          threadId,
+          runtimeMode: desiredRuntimeMode,
+        });
+      }
       await this.rpc.call("orchestration.dispatchCommand", {
         type: "message.dispatch",
         commandId: randomUUID(),
