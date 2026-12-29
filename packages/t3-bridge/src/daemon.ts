@@ -439,6 +439,13 @@ class KoneT3Backend {
     return "full-access";
   }
 
+  private interactionMode(runtimeMode: unknown): string | undefined {
+    if (runtimeMode === "approval-required") return "ask";
+    if (runtimeMode === "auto-accept-edits") return "accept-edits";
+    if (runtimeMode === "full-access") return "full-access";
+    return undefined;
+  }
+
   private workspaceStrategy(session: SessionRecord): Wire {
     if (session.workspace?.mode !== "worktree") return { type: "root" };
     return {
@@ -726,11 +733,13 @@ class KoneT3Backend {
     const settledAt = thread.settledAt ? isoMs(thread.settledAt) : null;
     const lastVisitedAt = thread.lastVisitedAt ? isoMs(thread.lastVisitedAt) : null;
     const latest = asObject(thread.latestVisibleMessage);
+    const mode = this.interactionMode(thread.runtimeMode);
     return {
       threadId: text(thread.id),
       projectPath: this.koneProjectPath(projectPath),
       provider: this.providerForThread(thread),
       ...(text(thread.modelSelection?.model) ? { model: text(thread.modelSelection.model) } : {}),
+      ...(mode ? { selection: { mode } } : {}),
       createdAt: isoMs(thread.createdAt),
       updatedAt: isoMs(thread.updatedAt),
       ...(thread.branch !== undefined ? { branch: thread.branch ?? null } : {}),
