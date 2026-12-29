@@ -1367,20 +1367,43 @@ class KoneT3Backend {
 
   private reconcileStartedRuns(threadId: string, projection: Wire): void {
     const provider = this.providerForThread(asObject(projection.thread));
+    const pendingRequests = new Set(
+      asArray(projection.runtimeRequests)
+        .filter((request) => text(request.status) === "pending")
+        .map((request) => text(request.id))
+        .filter(Boolean),
+    );
     const source = (asArray(projection.visibleTurnItems).length > 0
       ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
       : asArray(projection.turnItems))
       .sort((left, right) => (Number(left.ordinal) || 0) - (Number(right.ordinal) || 0));
-    for (const run of asArray(projection.runs)) {
+    const runs = asArray(projection.runs);
+    let reconciledSettled = false;
+    for (const run of runs) {
       const runId = text(run.id);
       const status = text(run.status);
       if (!runId || !this.startedRuns.has(runId) || this.settledRuns.has(runId)) continue;
       if (status !== "completed" && status !== "failed" && status !== "interrupted" && status !== "cancelled" && status !== "rolled_back") continue;
+      reconciledSettled = true;
       for (const item of source.filter((candidate) => text(candidate.runId) === runId)) {
+        const requestId = text(item.requestId);
+        const isRequest = text(item.type) === "approval_request" || text(item.type) === "user_input_request";
+        if (isRequest && requestId && !pendingRequests.has(requestId)) continue;
         this.handleTurnItem(threadId, item, provider);
       }
       this.handleRunEvent(threadId, run, provider);
     }
+    if (!reconciledSettled) return;
+    for (const request of asArray(projection.runtimeRequests)) {
+      const requestId = text(request.id);
+      if (!requestId || text(request.status) === "pending") continue;
+      const wasEmitted = text(request.kind) === "user_input"
+        ? this.emittedUserInputs.has(requestId)
+        : this.emittedApprovals.has(requestId);
+      if (wasEmitted) this.handleRuntimeRequest(threadId, request, provider);
+    }
+    const active = runs.find((run) => LIVE_RUN_STATUSES.has(text(run.status)));
+    if (active) this.handleRunEvent(threadId, active, provider);
   }
 
   private handleTurnItem(threadId: string, item: Wire, provider: ProviderKind, forceReplay = false): void {
