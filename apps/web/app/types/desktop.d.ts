@@ -3326,6 +3326,7 @@ export type KoneAgentSkillsApi = {
  *  `model` lands on the thread's model column, the rest on the stored
  *  selection. Absent fields are left untouched. */
 export type ThreadSelectionUpdate = {
+  provider?: ProviderKind;
   model?: string;
   effort?: string;
   serviceTier?: string;
