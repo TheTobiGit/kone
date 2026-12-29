@@ -246,6 +246,7 @@ class KoneT3Backend {
   private readonly worktreeStepStates = new Map<string, Map<string, string>>();
   private readonly subscribedWorktreeSetups = new Set<string>();
   private readonly subscribedThreads = new Set<string>();
+  private readonly compactingThreads = new Set<string>();
   private readonly spawnedEventRows = new Map<string, string>();
   private readonly spawnedEventQueues = new Map<string, Promise<void>>();
   private readonly runStates = new Map<string, Map<string, string>>();
@@ -828,21 +829,61 @@ class KoneT3Backend {
   }
 
   private async compactThread(threadId: string): Promise<Wire> {
-    const session = this.sessions.get(threadId);
-    await this.subscribeThread(threadId);
-    await this.rpc.call("orchestration.dispatchCommand", {
-      type: "message.dispatch",
-      commandId: randomUUID(),
-      createdBy: "user",
-      creationSource: "web",
-      threadId,
-      messageId: randomUUID(),
-      text: "/compact",
-      attachments: [],
-      deliveryIntent: "auto",
-      dispatchMode: { type: "start_immediately" },
-    });
-    return { threadId, provider: session?.provider ?? "codex", native: false };
+    if (this.compactingThreads.has(threadId)) {
+      throw new Error(`Context compaction is already in progress for thread ${threadId}.`);
+    }
+    this.compactingThreads.add(threadId);
+    try {
+      const existing = await this.maybeProjection(threadId);
+      if (!existing || !asArray(existing.messages).some((message) => text(message.role) === "user")) {
+        throw new Error("Context compaction requires an existing conversation.");
+      }
+      if (asArray(existing.runs).some((run) => ACTIVE_RUN_STATUSES.has(text(run.status)))) {
+        throw new Error("Context compaction is unavailable while a provider turn is running.");
+      }
+      const session = this.sessions.get(threadId);
+      await this.subscribeThread(threadId);
+      const messageId = randomUUID();
+      await this.rpc.call("orchestration.dispatchCommand", {
+        type: "message.dispatch",
+        commandId: randomUUID(),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        messageId,
+        text: "/compact",
+        attachments: [],
+        deliveryIntent: "auto",
+        dispatchMode: { type: "start_immediately" },
+      });
+      const deadline = Date.now() + 10 * 60_000;
+      let run: Wire | undefined;
+      while (Date.now() < deadline) {
+        const projection = await this.maybeProjection(threadId);
+        run = asArray(projection?.runs).find((candidate) => text(candidate.userMessageId) === messageId);
+        if (run) {
+          const source = asArray(projection?.visibleTurnItems).length > 0
+            ? asArray(projection?.visibleTurnItems).map((visible) => visible.item ?? visible)
+            : asArray(projection?.turnItems);
+          const items = source.filter((item) => text(item.runId) === text(run?.id));
+          if (items.some((item) => text(item.type) === "compaction" && text(item.status) === "completed")) {
+            return { threadId, provider: session?.provider ?? "codex", native: true };
+          }
+          const status = text(run.status);
+          if (!ACTIVE_RUN_STATUSES.has(status)) {
+            const failure = items.find((item) => text(item.type) === "error");
+            if (status === "failed" || failure) {
+              throw new Error(text(failure?.failure?.message, "Context compaction failed."));
+            }
+            return { threadId, provider: session?.provider ?? "codex", native: false };
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      throw new Error("Context compaction did not complete within 10 minutes.");
+    } finally {
+      this.compactingThreads.delete(threadId);
+    }
   }
 
   private async attachmentUrl(attachmentId: string): Promise<string | null> {
