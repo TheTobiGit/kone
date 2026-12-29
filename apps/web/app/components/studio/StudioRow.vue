@@ -343,26 +343,8 @@ function onColumnDock(paneId: string, state: ColumnComposerDock | null): void {
 const focusedDock = computed(() =>
   focusedId.value ? (columnDocks.value[focusedId.value] ?? null) : null,
 );
-// Open, the card is what is being typed into, so the corner docks leave their
-// corner for a rail above it.
-const composerOpen = computed(() => focusedDock.value?.open ?? false);
 const composerHeight = computed(() => focusedDock.value?.height ?? 0);
 const threadDock = ref<InstanceType<typeof ThreadDockStack> | null>(null);
-const cornerDock = computed(() => composerOpen.value ? null : threadDock.value);
-const { clear: cornerClear } = useDockClearance(cornerDock, {
-  resting: STRIP_DOCK_RESTING,
-  float: STRIP_DOCK_FLOAT,
-  air: STRIP_DOCK_AIR,
-});
-const columnClear = computed(() => {
-  const out: Record<string, number> = {};
-  for (const pane of panes.value) {
-    if (pane.kind !== "thread") continue;
-    const own = columnDocks.value[pane.id]?.clear ?? STRIP_DOCK_RESTING;
-    out[pane.id] = pane.id === focusedId.value ? Math.max(own, cornerClear.value) : own;
-  }
-  return out;
-});
 
 // ── studio persistence ──────────────────────────────────────────────────────
 // The layout (pane order, kinds, backend ids, widths, focus) is written to the
@@ -475,6 +457,28 @@ const focusedPendingUserInput = computed(
 const focusedPendingApproval = computed(
   () => focusedThread.value?.pendingApproval.value ?? null,
 );
+// Open, the card is what is being typed into, so the corner docks leave their
+// corner for a rail above it. A pending ask takes the composer's place in that
+// same bottom-centre spot, so the docks use the narrow rail then too.
+const composerOpen = computed(() =>
+  Boolean(focusedDock.value?.open || focusedPendingApproval.value || focusedPendingUserInput.value),
+);
+const cornerDock = computed(() => composerOpen.value ? null : threadDock.value);
+const { clear: cornerClear } = useDockClearance(cornerDock, {
+  resting: STRIP_DOCK_RESTING,
+  float: STRIP_DOCK_FLOAT,
+  air: STRIP_DOCK_AIR,
+});
+const columnClear = computed(() => {
+  const out: Record<string, number> = {};
+  for (const pane of panes.value) {
+    if (pane.kind !== "thread") continue;
+    const own = columnDocks.value[pane.id]?.clear ?? STRIP_DOCK_RESTING;
+    out[pane.id] = pane.id === focusedId.value ? Math.max(own, cornerClear.value) : own;
+  }
+  return out;
+});
+
 const activePaneIsThread = computed(() => focusedThread.value !== null);
 /** Nothing has been asked of the focused thread yet, so the choices that fix
  *  its shape for good are still open — the seeders below only touch it then. */

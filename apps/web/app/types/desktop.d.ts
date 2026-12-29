@@ -3326,6 +3326,7 @@ export type KoneAgentSkillsApi = {
  *  `model` lands on the thread's model column, the rest on the stored
  *  selection. Absent fields are left untouched. */
 export type ThreadSelectionUpdate = {
+  provider?: ProviderKind;
   model?: string;
   effort?: string;
   serviceTier?: string;
@@ -4460,6 +4461,12 @@ export type KoneDesktopApi = {
   avatars: KoneAvatarApi;
   localImage: KoneLocalImageApi;
   window: KoneWindowApi;
+  /** Electron-only backend seam: replace one agent method by dotted path while
+   *  the shell keeps owning the frozen preload object. Absent outside shells
+   *  that support feature-flagged backend facades. `never[]` makes the method
+   *  opaque at this registration boundary; the path itself carries the real
+   *  contract. The shell uses the callable’s real return through its own seam. */
+  installAgentOverride?: (path: string, method: (...args: never[]) => void) => void;
 };
 
 export type KoneWindowApi = {

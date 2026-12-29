@@ -491,11 +491,13 @@ export function buildModelCatalog(models: ModelDescriptor[], provider?: Provider
     const { vendor } = resolved;
     // "Fast" is the only speed tier any real Codex model has offered so far —
     // surface it as a plain on/off toggle rather than a full tier picker.
-    const fastEntry = serviceTiers?.find((t) => t.id.toLowerCase() === "fast");
+    const fastEntry = serviceTiers?.find(
+      (t) => t.id.toLowerCase() === "fast" || t.id.toLowerCase() === "priority" || t.label.toLowerCase() === "fast",
+    );
     const fastTier = fastEntry ? { id: fastEntry.id, label: fastEntry.label } : undefined;
     // The provider's catalog default tier (Codex `defaultServiceTier`) pre-sets
     // the toggle — a model whose default is "fast" opens with fast mode on.
-    const fastDefault = fastTier !== undefined && defaultServiceTier?.toLowerCase() === "fast";
+    const fastDefault = fastTier !== undefined && defaultServiceTier?.toLowerCase() === fastTier.id.toLowerCase();
     const option: ModelOption = {
       key: core,
       label,

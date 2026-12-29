@@ -64,6 +64,7 @@ export function useModelCommit(o: UseModelCommitOptions) {
     // The bridge is store-owned; guarded at runtime for browser dev (no bridge).
     void window.koneDesktop?.agent
       ?.setThreadSelection?.(threadId, {
+        provider: agent.provider.value ?? undefined,
         model: agent.model.value,
         effort: agent.reasoning.value,
         serviceTier: agent.serviceTier.value,

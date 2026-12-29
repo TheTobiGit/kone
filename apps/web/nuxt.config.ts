@@ -91,6 +91,9 @@ export default defineNuxtConfig({
   runtimeConfig: {
     public: {
       isDesktop,
+      koneBackend: process.env.KONE_BACKEND ?? "",
+      t3BridgeUrl: process.env.KONE_T3_BRIDGE_URL ?? "",
+      t3BridgeToken: process.env.KONE_BACKEND === "t3" ? process.env.KONE_T3_BRIDGE_TOKEN ?? "" : "",
     },
   },
   nitro: isDesktop
