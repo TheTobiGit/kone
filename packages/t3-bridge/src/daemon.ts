@@ -4,6 +4,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import WebSocket, { WebSocketServer } from "ws";
+import { Database } from "bun:sqlite";
 
 type Wire = any;
 
@@ -51,6 +52,27 @@ const nonEmpty = (value: unknown, fallback: string): string => {
 };
 const asArray = (value: unknown): Wire[] => (Array.isArray(value) ? value : []);
 const asObject = (value: unknown): Wire => (typeof value === "object" && value !== null ? value : {});
+
+// Mirrors the local conversation store's FTS input handling: quoted spans stay
+// phrases, every other Unicode alphanumeric run is an ANDed term, and input that
+// only carries punctuation or FTS-looking syntax cannot throw or become a query operator.
+const toFtsQuery = (rawQuery: string): string | null => {
+  const quoted = (token: string): string => `"${token.replace(/"/g, `""`)}"`;
+  const clauses: string[] = [];
+  const phrasePattern = /"([^"]*)"/g;
+  const phrases: string[] = [];
+  for (;;) {
+    const match = phrasePattern.exec(rawQuery);
+    if (!match) break;
+    const words = match[1] ?? "";
+    if (words.trim().length > 0) phrases.push(words);
+  }
+  const withoutPhrases = rawQuery.replace(/"[^"]*"/g, " ");
+  const terms = withoutPhrases.match(/[\p{L}\p{N}]+/gu) ?? [];
+  for (const phrase of phrases) clauses.push(quoted(phrase));
+  for (const term of terms) clauses.push(quoted(term));
+  return clauses.length > 0 ? clauses.join(" AND ") : null;
+};
 
 class T3RpcClient {
   private socket: WebSocket | undefined;
@@ -1087,41 +1109,6 @@ class KoneT3Backend {
     return blocks;
   }
 
-  private searchNeedles(query: string): string[] {
-    const phrases: string[] = [];
-    const phrasePattern = /"([^"]*)"/g;
-    for (;;) {
-      const match = phrasePattern.exec(query);
-      if (!match) break;
-      const phrase = text(match[1]).trim();
-      if (phrase) phrases.push(phrase);
-    }
-    const withoutPhrases = query.replace(/"[^"]*"/g, " ");
-    const terms = withoutPhrases.match(/[\p{L}\p{N}]+/gu) ?? [];
-    return [...new Set([...phrases, ...terms].map((term) => term.toLowerCase()).filter(Boolean))];
-  }
-
-  private searchMatch(source: string, terms: string[]): { snippet: string; rank: number } | null {
-    const lower = source.toLowerCase();
-    let first = -1;
-    let occurrences = 0;
-    for (const term of terms) {
-      let index = lower.indexOf(term);
-      if (index === -1) return null;
-      if (first === -1 || index < first) first = index;
-      while (index !== -1 && occurrences < 100) {
-        occurrences += 1;
-        index = lower.indexOf(term, index + term.length);
-      }
-    }
-    const start = Math.max(0, first - 60);
-    const end = Math.min(source.length, first + 180);
-    const excerpt = source.slice(start, end);
-    const pattern = new RegExp([...terms].sort((a, b) => b.length - a.length).map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
-    const snippet = `${start > 0 ? "…" : ""}${excerpt.replace(pattern, (match) => `<mark>${match}</mark>`)}${end < source.length ? "…" : ""}`;
-    return { snippet, rank: -occurrences + first / Math.max(1, source.length) };
-  }
-
   private searchEntries(projection: Wire): Wire[] {
     const entries: Wire[] = [];
     for (const block of this.projectionBlocks(projection)) {
@@ -1159,26 +1146,51 @@ class KoneT3Backend {
   }
 
   private async searchConversations(query: string, options?: Wire): Promise<Wire[]> {
-    const terms = this.searchNeedles(query);
-    if (terms.length === 0) return [];
+    const ftsQuery = toFtsQuery(query);
+    if (!ftsQuery) return [];
     await this.ensureShell();
     const scoped = text(options?.threadId);
     const threadIds = [...this.shellThreads.keys()].filter((threadId) => !scoped || threadId === scoped);
-    const hits: Wire[] = [];
-    for (const threadId of threadIds) {
-      const projection = await this.maybeProjection(threadId);
-      if (!projection) continue;
-      for (const entry of this.searchEntries(projection)) {
-        const match = this.searchMatch(text(entry.text), terms);
-        if (!match) continue;
-        const { text: _text, ...rest } = entry;
-        hits.push({ ...rest, threadId, snippet: match.snippet, rank: match.rank });
+    const db = new Database(":memory:");
+    try {
+      db.exec(`CREATE VIRTUAL TABLE conversation_fts USING fts5(
+        thread_id UNINDEXED,
+        entry_kind UNINDEXED,
+        block_id UNINDEXED,
+        turn_id UNINDEXED,
+        item_id UNINDEXED,
+        at UNINDEXED,
+        text
+      )`);
+      const insert = db.prepare("INSERT INTO conversation_fts (thread_id, entry_kind, block_id, turn_id, item_id, at, text) VALUES (?, ?, ?, ?, ?, ?, ?)");
+      for (const threadId of threadIds) {
+        const projection = await this.maybeProjection(threadId);
+        if (!projection) continue;
+        for (const entry of this.searchEntries(projection)) {
+          insert.run(threadId, entry.entryKind, entry.blockId, entry.turnId, entry.itemId, entry.at, entry.text);
+        }
       }
+      const limit = Math.min(100, Math.max(1, Number(options?.limit) || 20));
+      const offset = Math.max(0, Number(options?.offset) || 0);
+      const rows = db.prepare(`SELECT thread_id, entry_kind, block_id, turn_id, item_id, at,
+          snippet(conversation_fts, 6, '<mark>', '</mark>', '…', 24) AS snippet,
+          bm25(conversation_fts) AS rank
+        FROM conversation_fts
+        WHERE conversation_fts MATCH ?
+        ORDER BY rank LIMIT ? OFFSET ?`).all(ftsQuery, limit, offset);
+      return asArray(rows).map((row) => ({
+        threadId: text(row.thread_id),
+        entryKind: text(row.entry_kind) === "block" ? "block" : "item",
+        blockId: row.block_id ?? null,
+        turnId: row.turn_id ?? null,
+        itemId: row.item_id ?? null,
+        at: Number(row.at) || 0,
+        snippet: text(row.snippet),
+        rank: Number(row.rank) || 0,
+      }));
+    } finally {
+      db.close();
     }
-    hits.sort((a, b) => (a.rank - b.rank) || ((b.at ?? 0) - (a.at ?? 0)));
-    const limit = Math.min(100, Math.max(1, Number(options?.limit) || 20));
-    const offset = Math.max(0, Number(options?.offset) || 0);
-    return hits.slice(offset, offset + limit);
   }
 
   private async storedThread(threadId: string): Promise<Wire | null> {
