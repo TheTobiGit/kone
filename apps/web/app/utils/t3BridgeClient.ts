@@ -394,6 +394,12 @@ export function createT3KoneAgentApiParts(
           () => call("agent.handIn", [input]),
         )
       : (input) => call("agent.handIn", [input]),
+    forkThreadAtBlock: directBackend
+      ? (input) => directOrDaemon(
+          () => directBackend.forkThreadAtBlock(input),
+          () => call("agent.forkThreadAtBlock", [input]),
+        )
+      : (input) => call("agent.forkThreadAtBlock", [input]),
     rewindConversationOnly: directBackend
       ? (input) => directOrDaemon(
           () => directBackend.rewindConversationOnly(input),

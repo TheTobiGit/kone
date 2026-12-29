@@ -42,6 +42,7 @@ export type T3DirectKoneBackendOptions = {
 
 const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const LIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
+const FORKABLE_RUN_STATUSES = new Set(["completed", "waiting", "failed", "interrupted", "cancelled"]);
 
 const isoMs = (value: unknown, fallback = Date.now()): number => {
   if (typeof value !== "string") return fallback;
@@ -1079,6 +1080,100 @@ export class T3DirectKoneBackend {
       });
       return [...canonical, ...local].sort((left, right) => left.at - right.at);
     });
+  }
+
+  async forkThreadAtBlock(input: Wire): Promise<Wire> {
+    const threadId = text(input.threadId);
+    const sourceThreadId = text(input.sourceThreadId);
+    const blockId = text(input.blockId);
+    const requestId = text(input.requestId);
+    const editedText = text(input.editedText).trim();
+    if (!threadId || !sourceThreadId || !blockId || !requestId) {
+      throw new Error("fork-thread-at-block requires requestId, threadId, sourceThreadId and blockId");
+    }
+    if (!editedText) throw new Error("fork-thread-at-block requires a non-empty editedText");
+
+    const projectionInput = (id: string) => ({
+      threadId: id,
+      fields: ["messages", "runs", "turnItems"],
+    });
+    const source = asObject(await this.rpc.call("orchestration.getThreadProjection", projectionInput(sourceThreadId)));
+    const sourceThread = asObject(source.thread);
+    if (!text(sourceThread.id)) throw new Error(`Unknown thread ${sourceThreadId}`);
+    const sourceMessages = asArray(source.messages);
+    const sourceMessage = sourceMessages.find((message) => text(message.id) === blockId && text(message.role) === "user");
+    if (!sourceMessage) throw new Error(`Unknown user block ${blockId}`);
+    const sourceRuns = asArray(source.runs);
+    const sourceRun = sourceRuns.find((run) => text(run.id) === text(sourceMessage.runId))
+      ?? sourceRuns.find((run) => text(run.userMessageId) === blockId);
+    if (!sourceRun) throw new Error(`User block ${blockId} has no source run`);
+
+    const editedMessageId = `${requestId}:edited-message`;
+    const targetBefore = await this.rpc.call("orchestration.getThreadProjection", projectionInput(threadId))
+      .then((projection) => asObject(projection))
+      .catch(() => null);
+    const existed = targetBefore !== null;
+
+    if (!targetBefore) {
+      const previousRun = sourceRuns
+        .filter((run) => (Number(run.ordinal) || 0) < (Number(sourceRun.ordinal) || 0) && FORKABLE_RUN_STATUSES.has(text(run.status)))
+        .sort((left, right) => (Number(right.ordinal) || 0) - (Number(left.ordinal) || 0))[0];
+      if (previousRun) {
+        await this.rpc.call("orchestration.dispatchCommand", {
+          type: "thread.fork",
+          commandId: requestId,
+          createdBy: "user",
+          creationSource: "web",
+          sourceThreadId,
+          targetThreadId: threadId,
+          sourcePoint: { type: "run", runId: text(previousRun.id) },
+        });
+      } else {
+        const worktreePath = text(sourceThread.worktreePath);
+        const branch = text(sourceThread.branch);
+        await this.rpc.call("orchestration.launchThread", {
+          commandId: `${requestId}:launch`,
+          threadId,
+          projectId: text(sourceThread.projectId),
+          title: text(sourceThread.title) || editedText.split(/\s+/).slice(0, 8).join(" ").slice(0, 80) || "Edited thread",
+          generateTitle: true,
+          modelSelection: sourceThread.modelSelection,
+          runtimeMode: text(sourceThread.runtimeMode, "full-access"),
+          interactionMode: text(sourceThread.interactionMode, "default"),
+          workspaceStrategy: worktreePath.startsWith("/")
+            ? { type: "existing_worktree", worktreePath, ...(branch ? { branch } : {}) }
+            : { type: "root", ...(branch ? { branch } : {}) },
+          initialMessage: {
+            messageId: editedMessageId,
+            text: editedText,
+            attachments: asArray(sourceMessage.attachments),
+          },
+        });
+      }
+    }
+
+    const targetAfter = asObject(await this.rpc.call("orchestration.getThreadProjection", projectionInput(threadId)));
+    if (!asArray(targetAfter.messages).some((message) => text(message.id) === editedMessageId)) {
+      await this.rpc.call("orchestration.dispatchCommand", {
+        type: "message.dispatch",
+        commandId: `${requestId}:send`,
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        messageId: editedMessageId,
+        text: editedText,
+        attachments: asArray(sourceMessage.attachments),
+        deliveryIntent: "auto",
+        dispatchMode: { type: "start_immediately" },
+      });
+    }
+    this.upsertThread(asObject(asObject(targetAfter).thread));
+    return {
+      requestId,
+      threadId,
+      sourceThreadId,
+      status: existed ? "exists" : "created",
+    };
   }
 
   async rewindConversationOnly(input: Wire): Promise<Wire> {
