@@ -929,11 +929,43 @@ export class T3DirectKoneBackend {
     const target = asObject(input.target);
     const provider = text(target.provider) as ProviderKind;
     if (!threadId || !provider) throw new Error("hand-in requires threadId and target provider");
-    const projection = await this.projection(threadId);
+    const projection = await this.maybeProjection(threadId);
+    const priorSession = this.sessions.get(threadId);
+    if (!projection) {
+      if (!priorSession) throw new Error(`Hand-in source thread not found: ${threadId}`);
+      const session: SessionRecord = {
+        ...priorSession,
+        provider,
+        ...(text(target.model) ? { model: text(target.model) } : {}),
+        ...(text(target.mode) ? { mode: text(target.mode) } : {}),
+        ...(text(target.effort) ? { effort: text(target.effort) } : {}),
+      };
+      this.sessions.set(threadId, session);
+      const selection = this.modelSelection(session, { provider, model: text(target.model), effort: text(target.effort) });
+      return {
+        threadId,
+        record: {
+          threadId,
+          fromProvider: priorSession.provider,
+          ...(priorSession.model ? { fromModel: priorSession.model } : {}),
+          toProvider: provider,
+          ...(text(selection.model) ? { toModel: text(selection.model) } : {}),
+          at: Date.now(),
+        },
+        session: {
+          threadId,
+          provider,
+          cwd: session.cwd,
+          status: "ready",
+          ...(text(selection.model) ? { model: text(selection.model) } : {}),
+          mode: session.mode ?? "full-access",
+        },
+      };
+    }
     const thread = asObject(projection.thread);
     const fromProvider = this.providerForThread(thread);
     const fromModel = text(thread.modelSelection?.model);
-    const existing = this.sessions.get(threadId);
+    const existing = priorSession;
     const session: SessionRecord = {
       threadId,
       provider,
