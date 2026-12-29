@@ -318,6 +318,9 @@ export function createT3KoneAgentApiParts(
           () => call<TurnStartResult>("agent.sendTurn", [input]),
         )
       : (input: SendTurnInput) => call<TurnStartResult>("agent.sendTurn", [input]),
+    // Canonical T3 steers through the orchestrator itself, so kone's local
+    // step-wait escape hatch has no row to interrupt in this backend.
+    interruptStepWaitNow: async () => false,
     steerTurn: directBackend
       ? (input: SendTurnInput) => directOrDaemon(
           () => directBackend.sendTurn({ ...input, dispatchMode: "steer" }),
