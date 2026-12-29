@@ -615,6 +615,12 @@ export type CreateHandoffInput = {
     provider: ProviderKind;
     model?: string;
     effort?: string;
+    /** Explicit service tier for the continuation; null means the provider default
+     *  rather than inheriting a Fast tier from the source. */
+    serviceTier?: string | null;
+    /** Explicit context-window choice; null means the model default rather than
+     *  inheriting the source window. */
+    contextWindow?: string | null;
     mode?: InteractionMode;
   };
   /** Overrides the default (the source thread's title — a handoff continues

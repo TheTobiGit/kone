@@ -28,6 +28,8 @@ type SessionRecord = {
   model?: string;
   mode?: string;
   effort?: string;
+  serviceTier?: string | null;
+  contextWindow?: string | null;
   workspace?: { mode?: string; branch?: string; base?: string };
 };
 
@@ -485,13 +487,21 @@ class KoneT3Backend {
       (option) => text(option.id) && (typeof option.value === "string" || typeof option.value === "boolean"),
     );
     const explicitEffort = text(input.effort);
-    const merged = sourceOptions.filter((option) =>
-      !explicitEffort || (text(option.id) !== "effort" && text(option.id) !== "reasoningEffort"));
+    const overrides = new Set<string>();
+    if (explicitEffort) {
+      overrides.add("effort");
+      overrides.add("reasoningEffort");
+    }
+    if (input.serviceTier !== undefined) overrides.add("serviceTier");
+    if (input.contextWindow !== undefined) overrides.add("contextWindow");
+    const merged = sourceOptions.filter((option) => !overrides.has(text(option.id)));
     if (explicitEffort) {
       const inheritedEffort = sourceOptions.find((option) => text(option.id) === "effort" || text(option.id) === "reasoningEffort");
       const generatedEffort = asArray(base.options).find((option) => text(option.id) === "effort" || text(option.id) === "reasoningEffort");
       merged.push({ id: text(inheritedEffort?.id ?? generatedEffort?.id, "effort"), value: explicitEffort });
     }
+    if (text(input.serviceTier)) merged.push({ id: "serviceTier", value: text(input.serviceTier) });
+    if (text(input.contextWindow)) merged.push({ id: "contextWindow", value: text(input.contextWindow) });
     return { ...base, ...(merged.length > 0 ? { options: merged } : {}) };
   }
 
@@ -927,6 +937,8 @@ class KoneT3Backend {
       ...(model ? { model } : {}),
       ...(text(target.mode) ? { mode: text(target.mode) } : {}),
       ...(text(target.effort) ? { effort: text(target.effort) } : {}),
+      ...(target.serviceTier !== undefined ? { serviceTier: target.serviceTier } : {}),
+      ...(target.contextWindow !== undefined ? { contextWindow: target.contextWindow } : {}),
     };
     this.sessions.set(threadId, session);
     const promptTitle = text(input.prompt).trim().split(/\s+/).filter(Boolean).slice(0, 8).join(" ").slice(0, 80);
@@ -942,8 +954,14 @@ class KoneT3Backend {
       title,
       sideChat: true,
     });
-    const selection = this.forkModelSelection(sourceThread, session, { provider, model, effort: text(target.effort) });
-    if (provider !== sourceProvider || text(target.model) || text(target.effort)) await this.rpc.call("orchestration.dispatchCommand", {
+    const selection = this.forkModelSelection(sourceThread, session, {
+      provider,
+      model,
+      effort: text(target.effort),
+      ...(target.serviceTier !== undefined ? { serviceTier: target.serviceTier } : {}),
+      ...(target.contextWindow !== undefined ? { contextWindow: target.contextWindow } : {}),
+    });
+    if (provider !== sourceProvider || text(target.model) || text(target.effort) || target.serviceTier !== undefined || target.contextWindow !== undefined) await this.rpc.call("orchestration.dispatchCommand", {
       type: "thread.model-selection.set",
       commandId: randomUUID(),
       threadId,
@@ -1014,6 +1032,8 @@ class KoneT3Backend {
       ...(model ? { model } : {}),
       ...(text(target.mode) ? { mode: text(target.mode) } : {}),
       ...(text(target.effort) ? { effort: text(target.effort) } : {}),
+      ...(target.serviceTier !== undefined ? { serviceTier: target.serviceTier } : {}),
+      ...(target.contextWindow !== undefined ? { contextWindow: target.contextWindow } : {}),
     };
     this.sessions.set(threadId, session);
     await this.rpc.call("orchestration.dispatchCommand", {
@@ -1026,8 +1046,14 @@ class KoneT3Backend {
       sourcePoint,
       title: text(input.title) || text(sourceThread.title) || "Conversation",
     });
-    const selection = this.forkModelSelection(sourceThread, session, { provider, model, effort: text(target.effort) });
-    if (provider !== sourceProvider || text(target.model) || text(target.effort)) await this.rpc.call("orchestration.dispatchCommand", {
+    const selection = this.forkModelSelection(sourceThread, session, {
+      provider,
+      model,
+      effort: text(target.effort),
+      ...(target.serviceTier !== undefined ? { serviceTier: target.serviceTier } : {}),
+      ...(target.contextWindow !== undefined ? { contextWindow: target.contextWindow } : {}),
+    });
+    if (provider !== sourceProvider || text(target.model) || text(target.effort) || target.serviceTier !== undefined || target.contextWindow !== undefined) await this.rpc.call("orchestration.dispatchCommand", {
       type: "thread.model-selection.set",
       commandId: randomUUID(),
       threadId,

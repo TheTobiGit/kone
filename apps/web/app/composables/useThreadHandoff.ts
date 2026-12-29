@@ -32,6 +32,10 @@ export type HandoffTarget = {
   model?: string;
   /** Reasoning-effort tier in the target provider's vocabulary. */
   effort?: string;
+  /** Explicit service tier; null chooses the provider default instead of inheriting Fast. */
+  serviceTier?: string | null;
+  /** Explicit context-window id; null chooses the model default. */
+  contextWindow?: string | null;
 };
 
 export type HandoffOptions = {
@@ -72,7 +76,7 @@ export async function createHandoff(options: HandoffOptions): Promise<HandoffRes
   const api = window.koneDesktop?.agent;
   // The anchor is part of the key: two branches off the same thread to the
   // same target are different threads, and must not join each other's flight.
-  const flightKey = `${sourceThreadId}:${target.provider}:${target.model ?? ""}:${options.kind}:${throughBlockId ?? ""}`;
+  const flightKey = `${sourceThreadId}:${target.provider}:${target.model ?? ""}:${target.serviceTier ?? "default"}:${target.contextWindow ?? "default"}:${options.kind}:${throughBlockId ?? ""}`;
 
   const existing = flights.get(flightKey);
   if (existing) {
@@ -104,6 +108,8 @@ export async function createHandoff(options: HandoffOptions): Promise<HandoffRes
         : { ...base, kind: "handoff" };
     if (target.model) input.target.model = target.model;
     if (target.effort) input.target.effort = target.effort;
+    if (target.serviceTier !== undefined) input.target.serviceTier = target.serviceTier;
+    if (target.contextWindow !== undefined) input.target.contextWindow = target.contextWindow;
     if (title?.trim()) input.title = title.trim();
     const result: CreateHandoffResult = await api.createHandoff(input);
     return { threadId: result.threadId, status: result.status };

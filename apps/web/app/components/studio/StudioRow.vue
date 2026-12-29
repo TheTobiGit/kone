@@ -659,9 +659,16 @@ async function confirmHandoff(picked: ModelPick): Promise<void> {
   pendingContinuation.value = null;
   if (!source || !pending) return;
   try {
+    const family = familyForId(catalogs.value[picked.provider] ?? [], picked.modelId);
     const base = {
       sourceThreadId: source.threadId,
-      target: { provider: picked.provider, model: picked.modelId, effort: picked.tier },
+      target: {
+        provider: picked.provider,
+        model: picked.modelId,
+        effort: picked.tier,
+        serviceTier: picked.fastMode ? (family?.fastTier?.id ?? null) : null,
+        contextWindow: picked.contextWindow ?? null,
+      },
     };
     const options: HandoffOptions =
       pending.kind === "branch"
