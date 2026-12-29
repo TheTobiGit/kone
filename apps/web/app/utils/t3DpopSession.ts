@@ -199,6 +199,46 @@ async function createProof(input: {
   return `${signingInput}.${base64Url(new Uint8Array(signature))}`;
 }
 
+type ErrorBody = {
+  code?: unknown;
+  reason?: unknown;
+  credentialFailureReason?: unknown;
+  dpopFailureReason?: unknown;
+};
+
+class T3CredentialError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly body: ErrorBody,
+  ) {
+    super(message);
+  }
+}
+
+async function credentialError(response: Response, fallback: string): Promise<T3CredentialError> {
+  let body: ErrorBody = {};
+  try {
+    // SAFETY: T3's environment error responses are small JSON objects when present.
+    body = (await response.clone().json()) as ErrorBody;
+  } catch {
+    // A proxy or network failure may answer HTML/text; status still classifies it.
+  }
+  const reason = body.credentialFailureReason?.constructor === String
+    ? body.credentialFailureReason
+    : body.reason?.constructor === String
+      ? body.reason
+      : response.status;
+  return new T3CredentialError(`${fallback} (${reason})`, response.status, body);
+}
+
+function terminalCredentialFailure(error: T3CredentialError): boolean {
+  if (error.status !== 401) return false;
+  if (error.body.credentialFailureReason === "session_expired" || error.body.credentialFailureReason === "session_revoked") return true;
+  if (error.body.dpopFailureReason === "key_mismatch" || error.body.dpopFailureReason === "token_mismatch") return true;
+  return error.body.code === "auth_invalid" && error.body.dpopFailureReason === undefined;
+}
+
 function parseAccessToken(body: AccessTokenResponse): StoredSession {
   const accessToken = body.access_token?.constructor === String ? String(body.access_token) : "";
   const expiresIn = Number(body.expires_in);
@@ -235,7 +275,7 @@ async function exchangeToken(input: {
     },
     body: form,
   });
-  if (!response.ok) throw new Error(`T3 credential exchange failed (${response.status})`);
+  if (!response.ok) throw await credentialError(response, "T3 credential exchange failed");
   // SAFETY: T3 owns the OAuth token endpoint JSON response contract.
   return parseAccessToken((await response.json()) as AccessTokenResponse);
 }
@@ -286,15 +326,20 @@ export function createT3DpopSession(options: { httpBaseUrl: string }): T3DpopSes
     const stored = await readSession();
     if (!stored?.accessToken) throw new Error("T3 pairing required");
     if (stored.expiresAtEpochMs - RENEW_SKEW_MS > Date.now()) return stored.accessToken;
-    const renewed = await exchangeToken({
-      httpBaseUrl: baseUrl,
-      key,
-      subjectToken: stored.accessToken,
-      subjectTokenType: TOKEN_TYPE_ACCESS,
-      includeScopes: false,
-    });
-    await idbPut(sessionId, renewed);
-    return renewed.accessToken;
+    try {
+      const renewed = await exchangeToken({
+        httpBaseUrl: baseUrl,
+        key,
+        subjectToken: stored.accessToken,
+        subjectTokenType: TOKEN_TYPE_ACCESS,
+        includeScopes: false,
+      });
+      await idbPut(sessionId, renewed);
+      return renewed.accessToken;
+    } catch (error) {
+      if (error instanceof T3CredentialError && terminalCredentialFailure(error)) await idbDelete(sessionId);
+      throw error;
+    }
   };
 
   const hasSession = async (): Promise<boolean> => {
@@ -316,6 +361,11 @@ export function createT3DpopSession(options: { httpBaseUrl: string }): T3DpopSes
       await idbPut(sessionId, session);
   };
 
+  const forgetIfTerminal = async (error: T3CredentialError): Promise<never> => {
+    if (terminalCredentialFailure(error)) await idbDelete(sessionId);
+    throw error;
+  };
+
   const mintTicket = async (): Promise<T3MintedTicket> => {
       const key = await loadKey();
       const token = await accessToken();
@@ -333,7 +383,7 @@ export function createT3DpopSession(options: { httpBaseUrl: string }): T3DpopSes
           dpop: ticketProof,
         },
       });
-      if (!response.ok) throw new Error(`T3 websocket ticket failed (${response.status})`);
+      if (!response.ok) await forgetIfTerminal(await credentialError(response, "T3 websocket ticket failed"));
       // SAFETY: T3 owns the websocket-ticket endpoint JSON response contract.
       const body = (await response.json()) as TicketResponse;
       const ticket = body.ticket?.constructor === String ? String(body.ticket) : "";
@@ -362,13 +412,15 @@ export function createT3DpopSession(options: { httpBaseUrl: string }): T3DpopSes
         url: url.toString(),
         accessToken: token,
       });
-      return await fetch(url, {
+      const response = await fetch(url, {
         headers: {
           authorization: `DPoP ${token}`,
           dpop: proof,
           "x-t3-orchestration-protocol": "2",
         },
       });
+      if (response.status === 401) await forgetIfTerminal(await credentialError(response, "T3 authorized request failed"));
+      return response;
   };
 
   const clear = async (): Promise<void> => {
