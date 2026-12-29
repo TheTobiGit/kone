@@ -13,6 +13,7 @@ import {
   t3RuntimeItem,
 } from "@kone/t3-client/threadSurface";
 import { t3QueuedTurnRows } from "@kone/t3-client/queueSurface";
+import { t3TurnTraces } from "@kone/t3-client/traceSurface";
 
 import type { T3DirectRpcClient } from "~/utils/t3DirectRpcClient";
 
@@ -753,6 +754,10 @@ export class T3DirectKoneBackend {
       }));
   }
 
+
+  async turnTraces(threadId: string): Promise<Wire[]> {
+    return t3TurnTraces(await this.projection(threadId), (instanceId) => this.canonicalProvider(instanceId));
+  }
 
   async queuedTurns(threadId: string): Promise<Wire[]> {
     return t3QueuedTurnRows(await this.projection(threadId));

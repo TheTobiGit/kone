@@ -14,6 +14,7 @@ import {
 } from "@kone/t3-client/providerSurface";
 import { t3InternalPreparationItem, t3ItemStatus, t3ProjectionBlocks, t3RuntimeItem } from "@kone/t3-client/threadSurface";
 import { t3QueuedTurnRows } from "@kone/t3-client/queueSurface";
+import { t3TurnTraces } from "@kone/t3-client/traceSurface";
 
 
 type Wire = any;
@@ -984,6 +985,10 @@ class KoneT3Backend {
   }
 
 
+  async turnTraces(threadId: string): Promise<Wire[]> {
+    return t3TurnTraces(await this.projection(threadId), (instanceId) => this.canonicalProvider(instanceId));
+  }
+
   async queuedTurns(threadId: string): Promise<Wire[]> {
     return t3QueuedTurnRows(await this.projection(threadId));
   }
@@ -1446,7 +1451,7 @@ class KoneT3Backend {
       case "agent.history.threadPage":
         return await this.threadPage(text(args[0]), asObject(args[1]));
       case "agent.history.turnTraces":
-        return [];
+        return await this.turnTraces(text(args[0]));
       case "agent.history.search":
         return await this.searchConversations(text(args[0]), asObject(args[1]));
       case "agent.history.archive":

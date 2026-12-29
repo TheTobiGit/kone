@@ -15,6 +15,10 @@
     "./queueSurface": {
       "types": "./src/queueSurface.ts",
       "default": "./src/queueSurface.ts"
+    },
+    "./traceSurface": {
+      "types": "./src/traceSurface.ts",
+      "default": "./src/traceSurface.ts"
     }
   },
   "scripts": {
