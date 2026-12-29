@@ -954,6 +954,74 @@ class KoneT3Backend {
     })().finally(() => this.cancellingWorkspaces.delete(threadId));
   }
 
+  private async moveThreadToWorktree(threadId: string, branch?: string): Promise<Wire> {
+    try {
+      const projection = await this.maybeProjection(threadId);
+      const thread = asObject(projection?.thread);
+      if (!text(thread.id)) return { ok: false, reason: "unknown" };
+      if (text(thread.worktreePath)) return { ok: true, worktreePath: text(thread.worktreePath) };
+      if (asArray(projection?.runs).some((run) => ["preparing", "starting", "running", "waiting"].includes(text(run.status)))) {
+        return { ok: false, reason: "busy" };
+      }
+      const project = this.projects.get(text(thread.projectId));
+      const cwd = text(project?.workspaceRoot);
+      if (!cwd) return { ok: false, reason: "failed", detail: "The thread's canonical project is unavailable." };
+      const refs = await this.rpc.call("vcs.listRefs", { cwd, limit: 200, refresh: true });
+      if (refs.isRepo !== true) return { ok: false, reason: "failed", detail: "The thread's project is not a Git repository." };
+      const localRefs = asArray(refs.refs).filter((ref) => ref.isRemote !== true);
+      const current = text(localRefs.find((ref) => ref.current === true)?.name, "HEAD");
+      const requested = text(branch);
+      let checkoutRef = requested;
+      let newRefName: string | undefined;
+      if (!requested) {
+        const base = `kone-${threadId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8) || "thread"}`;
+        checkoutRef = base;
+        for (let suffix = 2; localRefs.some((ref) => text(ref.name) === checkoutRef); suffix += 1) {
+          checkoutRef = `${base}-${suffix}`;
+        }
+        newRefName = checkoutRef;
+      } else if (!localRefs.some((ref) => text(ref.name) === requested)) {
+        newRefName = requested;
+      }
+      const existingRef = requested ? localRefs.find((ref) => text(ref.name) === requested) : undefined;
+      const existingPath = text(existingRef?.worktreePath);
+      let createdWorktree = false;
+      let worktreePath = existingPath && existingPath !== cwd ? existingPath : "";
+      if (!worktreePath) {
+        const created = await this.rpc.call("vcs.createWorktree", {
+          cwd,
+          refName: newRefName ? current : checkoutRef,
+          ...(newRefName ? { newRefName } : {}),
+          path: null,
+        });
+        worktreePath = text(created.worktree?.path);
+        createdWorktree = true;
+      }
+      if (!worktreePath) return { ok: false, reason: "failed", detail: "Canonical T3 did not return a worktree path." };
+      try {
+        await this.rpc.call("orchestration.dispatchCommand", {
+          type: "thread.metadata.update",
+          commandId: randomUUID(),
+          threadId,
+          worktreePath,
+          expectedWorktreePath: thread.worktreePath ?? null,
+        });
+      } catch (error) {
+        if (createdWorktree) await this.rpc.call("vcs.removeWorktree", { cwd, path: worktreePath, force: true }).catch(() => undefined);
+        throw error;
+      }
+      return { ok: true, worktreePath };
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      const reason = /finish or stop|workspace changed|still saving/i.test(detail)
+        ? "busy"
+        : /checkpoint restore/i.test(detail)
+          ? "restoring"
+          : "failed";
+      return { ok: false, reason, detail };
+    }
+  }
+
   private activeRun(projection: Wire): Wire | undefined {
     return asArray(projection?.runs).find((run) => LIVE_RUN_STATUSES.has(text(run.status)));
   }
@@ -2770,6 +2838,8 @@ class KoneT3Backend {
         return null;
       case "agent.worktreeSetup":
         return await this.worktreeSetup(text(args[0]));
+      case "agent.moveThreadToWorktree":
+        return await this.moveThreadToWorktree(text(args[0]), text(args[1]) || undefined);
       case "agent.cancelWorkspace":
         this.cancelWorkspaceWhenActive(text(args[0]));
         return null;

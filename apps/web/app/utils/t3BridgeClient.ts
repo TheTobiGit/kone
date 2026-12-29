@@ -373,6 +373,12 @@ export function createT3KoneAgentApiParts(
           () => call("agent.worktreeSetup", [threadId]),
         )
       : (threadId) => call("agent.worktreeSetup", [threadId]),
+    moveThreadToWorktree: directBackend
+      ? (threadId, branch) => directOrDaemon(
+          () => directBackend.moveThreadToWorktree(threadId, branch),
+          () => call("agent.moveThreadToWorktree", [threadId, branch]),
+        )
+      : (threadId, branch) => call("agent.moveThreadToWorktree", [threadId, branch]),
     cancelWorkspace: directBackend
       ? (threadId) => directOrDaemon(
           () => directBackend.cancelWorkspace(threadId),
