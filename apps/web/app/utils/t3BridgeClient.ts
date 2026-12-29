@@ -97,6 +97,7 @@ export function createT3KoneAgentApi(
     stop: (threadId) => call("agent.stop", [threadId]),
     stopSession: (threadId) => call("agent.stopSession", [threadId]),
     cancelWorkspace: (threadId) => call("agent.cancelWorkspace", [threadId]),
+    setThreadSelection: (threadId, selection) => call("agent.setThreadSelection", [threadId, selection]),
     compactThread: (threadId) => call<CompactThreadResult>("agent.compactThread", [threadId]),
     respond: (threadId, requestId, decision: ApprovalDecision) =>
       call("agent.respond", [threadId, requestId, decision]),

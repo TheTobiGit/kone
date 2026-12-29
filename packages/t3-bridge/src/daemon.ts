@@ -506,17 +506,13 @@ class KoneT3Backend {
       }));
   }
 
-  private async sendTurn(input: Wire): Promise<Wire> {
-    await this.config();
-    const threadId = nonEmpty(input.threadId, "");
-    if (!threadId) throw new Error("sendTurn requires threadId");
+  private rememberSession(threadId: string, input: Wire, existing?: Wire): SessionRecord {
     let session = this.sessions.get(threadId);
-    const existingBefore = await this.maybeProjection(threadId);
     if (!session) {
       const shell = this.shellThreads.get(threadId);
-      const instance = text(existingBefore?.thread?.providerInstanceId ?? shell?.providerInstanceId, "codex");
+      const instance = text(existing?.thread?.providerInstanceId ?? shell?.providerInstanceId, "codex");
       const provider = this.canonicalProvider(instance) ?? "codex";
-      const project = existingBefore ? this.projects.get(text(existingBefore.thread.projectId)) : undefined;
+      const project = existing ? this.projects.get(text(existing.thread.projectId)) : undefined;
       session = {
         threadId,
         provider,
@@ -532,6 +528,41 @@ class KoneT3Backend {
     if (text(input.model)) session.model = text(input.model);
     if (text(input.mode)) session.mode = text(input.mode);
     if (text(input.effort)) session.effort = text(input.effort);
+    return session;
+  }
+
+  private async setThreadSelection(threadId: string, input: Wire): Promise<void> {
+    await this.config();
+    const projection = await this.maybeProjection(threadId);
+    if (!projection) return;
+    const session = this.rememberSession(threadId, input, projection);
+    if (text(input.mode)) {
+      const runtimeMode = this.runtimeMode(input.mode);
+      if (text(projection.thread?.runtimeMode) !== runtimeMode) {
+        await this.rpc.call("orchestration.dispatchCommand", {
+          type: "thread.runtime-mode.set",
+          commandId: randomUUID(),
+          threadId,
+          runtimeMode,
+        });
+      }
+    }
+    if (text(input.model) || text(input.effort) || text(input.serviceTier) || text(input.contextWindow)) {
+      await this.rpc.call("orchestration.dispatchCommand", {
+        type: "thread.model-selection.set",
+        commandId: randomUUID(),
+        threadId,
+        modelSelection: this.modelSelection(session, input),
+      });
+    }
+  }
+
+  private async sendTurn(input: Wire): Promise<Wire> {
+    await this.config();
+    const threadId = nonEmpty(input.threadId, "");
+    if (!threadId) throw new Error("sendTurn requires threadId");
+    const existingBefore = await this.maybeProjection(threadId);
+    const session = this.rememberSession(threadId, input, existingBefore);
 
     const messageId = nonEmpty(input.userBlockId, randomUUID());
     const attachments = this.wireAttachments(input.attachments);
@@ -1208,6 +1239,9 @@ class KoneT3Backend {
         return null;
       case "agent.respondUserInput":
         return await this.respondUserInput(text(args[0]), text(args[1]), asObject(args[2]), args[3]);
+      case "agent.setThreadSelection":
+        await this.setThreadSelection(text(args[0]), asObject(args[1]));
+        return null;
       case "agent.compactThread":
         return await this.compactThread(text(args[0]));
       case "agent.uploadAttachment":
