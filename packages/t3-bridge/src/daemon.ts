@@ -1199,8 +1199,9 @@ class KoneT3Backend {
       case "agent.startSession":
         return await this.startSession(asObject(args[0]));
       case "agent.sendTurn":
-      case "agent.steerTurn":
         return await this.sendTurn(asObject(args[0]));
+      case "agent.steerTurn":
+        return await this.sendTurn({ ...asObject(args[0]), dispatchMode: "steer" });
       case "agent.interrupt":
       case "agent.stop":
       case "agent.stopSession":
