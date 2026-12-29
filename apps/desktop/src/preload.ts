@@ -621,6 +621,9 @@ const api = {
     /** Forget an uploaded file that was never sent with an answer. */
     discardAttachment: (threadId: string, attachmentId: string): Promise<boolean> =>
       ipcRenderer.invoke("agent:discard-attachment", threadId, attachmentId),
+    // T3-backed attachments can mint a remote byte URL; the original local
+    // attachment store has no remote URL, so its fallback is simply null.
+    getAttachmentUrl: (): Promise<string | null> => Promise.resolve(null),
     getAttachmentPath: (attachmentId: string): Promise<string | null> =>
       ipcRenderer.invoke("agent:get-attachment-path", attachmentId),
     showAttachmentInFolder: (attachmentId: string): Promise<boolean> =>
