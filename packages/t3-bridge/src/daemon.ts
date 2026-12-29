@@ -305,6 +305,17 @@ class KoneT3Backend {
     return asArray(provider?.models).find((model) => text(model.slug) === slug);
   }
 
+  private isFastServiceTier(thread: Wire, value: string): boolean {
+    const id = value.toLowerCase();
+    if (id === "fast" || id === "priority") return true;
+    const descriptor = this.modelDescriptor(text(thread.providerInstanceId), text(thread.modelSelection?.model));
+    const serviceDescriptor = asArray(asObject(descriptor?.capabilities).optionDescriptors).find(
+      (entry) => text(entry.type) === "select" && text(entry.id) === "serviceTier",
+    );
+    const option = asArray(asObject(serviceDescriptor).options).find((entry) => text(entry.id) === value);
+    return text(option?.label).toLowerCase() === "fast";
+  }
+
   private tokenCount(...values: unknown[]): number | undefined {
     for (const value of values) {
       const match = text(value).match(/(\d+(?:\.\d+)?)\s*([km])\b/i);
@@ -850,7 +861,7 @@ class KoneT3Backend {
     for (const option of asArray(thread.modelSelection?.options)) {
       if (typeof option.value !== "string") continue;
       if ((option.id === "effort" || option.id === "reasoningEffort") && option.value !== "default") selection.effort = option.value;
-      if (option.id === "serviceTier" && (option.value === "fast" || option.value === "priority")) selection.serviceTier = option.value;
+      if (option.id === "serviceTier" && this.isFastServiceTier(thread, option.value)) selection.serviceTier = option.value;
       if (option.id === "contextWindow") selection.contextWindow = option.value;
     }
     return Object.keys(selection).length > 0 ? selection : undefined;
