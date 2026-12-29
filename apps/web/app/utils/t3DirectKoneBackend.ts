@@ -1034,9 +1034,18 @@ export class T3DirectKoneBackend {
             at: isoMs(item.startedAt ?? item.updatedAt),
           };
         });
-      const canonicalKeys = new Set(canonical.map((record) => `${record.fromProvider}>${record.toProvider}:${record.toModel ?? ""}`));
-      const local = (this.handInRecords.get(threadId) ?? []).filter((record) =>
-        !canonicalKeys.has(`${record.fromProvider}>${record.toProvider}:${record.toModel ?? ""}`));
+      const unmatchedCanonical = new Map<string, number>();
+      for (const record of canonical) {
+        const key = `${record.fromProvider}>${record.toProvider}:${record.toModel ?? ""}`;
+        unmatchedCanonical.set(key, (unmatchedCanonical.get(key) ?? 0) + 1);
+      }
+      const local = (this.handInRecords.get(threadId) ?? []).filter((record) => {
+        const key = `${record.fromProvider}>${record.toProvider}:${record.toModel ?? ""}`;
+        const count = unmatchedCanonical.get(key) ?? 0;
+        if (count === 0) return true;
+        unmatchedCanonical.set(key, count - 1);
+        return false;
+      });
       return [...canonical, ...local].sort((left, right) => left.at - right.at);
     });
   }
