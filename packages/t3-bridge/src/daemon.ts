@@ -914,7 +914,7 @@ class KoneT3Backend {
     await this.subscribeThread(threadId);
     await this.ensureShell();
     const shell = this.threadMeta(threadId);
-    const mergedThread = { ...asObject(projection.thread), ...shell };
+    const mergedThread = { ...shell, ...asObject(projection.thread) };
     const meta = this.metaFromT3(mergedThread);
     return { ...meta, blocks: this.projectionBlocks(projection) };
   }
