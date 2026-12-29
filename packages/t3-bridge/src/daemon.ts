@@ -242,12 +242,17 @@ class KoneT3Backend {
   private readonly emittedApprovals = new Set<string>();
   private readonly emittedUserInputs = new Set<string>();
   private readonly cancellingWorkspaces = new Set<string>();
+  private canonicalEventKey: string | undefined;
+  private readonly emitEvent: (event: Wire) => void;
 
   constructor(
     private readonly rpc: T3RpcClient,
     private readonly options: BridgeOptions,
-    private readonly emit: (event: Wire) => void,
+    emit: (event: Wire) => void,
   ) {
+    this.emitEvent = (event) => {
+      emit(this.canonicalEventKey ? { ...event, t3EventKey: this.canonicalEventKey } : event);
+    };
     this.shellReady = new Promise((resolve) => {
       this.resolveShellReady = resolve;
     });
@@ -465,8 +470,8 @@ class KoneT3Backend {
     if (existing) await this.subscribeThread(threadId);
     const active = asArray(existing?.runs).find((run) => ACTIVE_RUN_STATUSES.has(text(run.status)));
     const status = active ? (text(active.status) === "queued" ? "waiting" : "running") : "ready";
-    this.emit({ ...this.baseEvent(threadId, session.provider), type: "session.started" });
-    this.emit({ ...this.baseEvent(threadId, session.provider), type: "session.state.changed", state: status });
+    this.emitEvent({ ...this.baseEvent(threadId, session.provider), type: "session.started" });
+    this.emitEvent({ ...this.baseEvent(threadId, session.provider), type: "session.state.changed", state: status });
     return {
       threadId,
       provider: session.provider,
@@ -594,8 +599,8 @@ class KoneT3Backend {
         if (runId && !this.startedRuns.has(runId)) {
           this.startedRuns.add(runId);
           const base = this.baseEvent(threadId, session.provider);
-          this.emit({ ...base, type: "session.state.changed", state: "running" });
-          this.emit({ ...base, type: "turn.started", turnId: runId });
+          this.emitEvent({ ...base, type: "session.state.changed", state: "running" });
+          this.emitEvent({ ...base, type: "turn.started", turnId: runId });
         }
       }
     } else {
@@ -993,46 +998,52 @@ class KoneT3Backend {
       return;
     }
     if (value?.kind !== "event") return;
-    const event = asObject(value.event);
-    const type = text(event.type);
-    const payload = asObject(event.payload);
-    const provider = this.providerForThread({ providerInstanceId: payload.providerInstanceId ?? this.threadMeta(threadId).providerInstanceId });
-    if (type === "run.created" || type === "run.updated") {
-      this.handleRunEvent(threadId, payload, provider);
-      return;
-    }
-    if (type === "turn-item.updated") {
-      this.handleTurnItem(threadId, payload, provider);
-      return;
-    }
-    if (type === "runtime-request.updated") {
-      this.handleRuntimeRequest(threadId, payload, provider);
-      return;
-    }
-    if (type === "provider-thread.updated") {
-      const usage = asObject(payload.contextUsage);
-      if (usage.usedTokens !== undefined) {
-        this.emit({
-          ...this.baseEvent(threadId, provider),
-          type: "thread.token-usage.updated",
-          usage: {
-            contextUsed: Number(usage.usedTokens) || 0,
-            ...(usage.maxTokens !== undefined ? { contextWindow: Number(usage.maxTokens) || 0 } : {}),
-            ...(usage.inputTokens !== undefined ? { input: Number(usage.inputTokens) || 0 } : {}),
-            ...(usage.outputTokens !== undefined ? { output: Number(usage.outputTokens) || 0 } : {}),
-            ...(usage.totalProcessedTokens !== undefined ? { total: Number(usage.totalProcessedTokens) || 0 } : {}),
-            ...(usage.cachedInputTokens !== undefined ? { cacheReadTokens: Number(usage.cachedInputTokens) || 0 } : {}),
-            ...(usage.compactsAutomatically !== undefined ? { compactsAutomatically: usage.compactsAutomatically === true } : {}),
-          },
-        });
+    const previousKey = this.canonicalEventKey;
+    this.canonicalEventKey = typeof value.sequence === "number" ? `${threadId}:${value.sequence}` : undefined;
+    try {
+      const event = asObject(value.event);
+      const type = text(event.type);
+      const payload = asObject(event.payload);
+      const provider = this.providerForThread({ providerInstanceId: payload.providerInstanceId ?? this.threadMeta(threadId).providerInstanceId });
+      if (type === "run.created" || type === "run.updated") {
+        this.handleRunEvent(threadId, payload, provider);
+        return;
       }
-      return;
-    }
-    if (type === "thread.updated") {
-      this.upsertThread(payload);
-      if (text(payload.title)) {
-        this.emit({ ...this.baseEvent(threadId, provider), type: "thread.title.updated", title: text(payload.title) });
+      if (type === "turn-item.updated") {
+        this.handleTurnItem(threadId, payload, provider);
+        return;
       }
+      if (type === "runtime-request.updated") {
+        this.handleRuntimeRequest(threadId, payload, provider);
+        return;
+      }
+      if (type === "provider-thread.updated") {
+        const usage = asObject(payload.contextUsage);
+        if (usage.usedTokens !== undefined) {
+          this.emitEvent({
+            ...this.baseEvent(threadId, provider),
+            type: "thread.token-usage.updated",
+            usage: {
+              contextUsed: Number(usage.usedTokens) || 0,
+              ...(usage.maxTokens !== undefined ? { contextWindow: Number(usage.maxTokens) || 0 } : {}),
+              ...(usage.inputTokens !== undefined ? { input: Number(usage.inputTokens) || 0 } : {}),
+              ...(usage.outputTokens !== undefined ? { output: Number(usage.outputTokens) || 0 } : {}),
+              ...(usage.totalProcessedTokens !== undefined ? { total: Number(usage.totalProcessedTokens) || 0 } : {}),
+              ...(usage.cachedInputTokens !== undefined ? { cacheReadTokens: Number(usage.cachedInputTokens) || 0 } : {}),
+              ...(usage.compactsAutomatically !== undefined ? { compactsAutomatically: usage.compactsAutomatically === true } : {}),
+            },
+          });
+        }
+        return;
+      }
+      if (type === "thread.updated") {
+        this.upsertThread(payload);
+        if (text(payload.title)) {
+          this.emitEvent({ ...this.baseEvent(threadId, provider), type: "thread.title.updated", title: text(payload.title) });
+        }
+      }
+    } finally {
+      this.canonicalEventKey = previousKey;
     }
   }
 
@@ -1054,7 +1065,7 @@ class KoneT3Backend {
     states.set(runId, status);
     const base = this.baseEvent(threadId, provider);
     if (status === "queued" && previous !== "queued") {
-      this.emit({
+      this.emitEvent({
         ...base,
         type: "turn.queued",
         queueId: runId,
@@ -1066,32 +1077,32 @@ class KoneT3Backend {
       return;
     }
     if (previous === "queued" && status !== "queued") {
-      this.emit({ ...base, type: "turn.promoted", queueId: runId, turnId: runId });
+      this.emitEvent({ ...base, type: "turn.promoted", queueId: runId, turnId: runId });
     }
     if (LIVE_RUN_STATUSES.has(status) && !this.startedRuns.has(runId)) {
       this.startedRuns.add(runId);
-      this.emit({ ...base, type: "session.state.changed", state: "running" });
-      this.emit({ ...base, type: "turn.started", turnId: runId });
+      this.emitEvent({ ...base, type: "session.state.changed", state: "running" });
+      this.emitEvent({ ...base, type: "turn.started", turnId: runId });
       return;
     }
     if (status === "completed") {
       if (this.settledRuns.has(runId)) return;
       this.settledRuns.add(runId);
-      this.emit({ ...base, type: "turn.completed", turnId: runId });
-      this.emit({ ...base, type: "session.state.changed", state: "ready" });
+      this.emitEvent({ ...base, type: "turn.completed", turnId: runId });
+      this.emitEvent({ ...base, type: "session.state.changed", state: "ready" });
       return;
     }
     if (status === "failed" || status === "interrupted" || status === "cancelled" || status === "rolled_back") {
       if (this.settledRuns.has(runId)) return;
       this.settledRuns.add(runId);
-      this.emit({
+      this.emitEvent({
         ...base,
         type: "turn.aborted",
         turnId: runId,
         reason: status === "failed" || status === "rolled_back" ? "failed" : "interrupted",
         ...(text(run.error) ? { message: text(run.error) } : {}),
       });
-      this.emit({ ...base, type: "session.state.changed", state: status === "failed" ? "error" : "ready" });
+      this.emitEvent({ ...base, type: "session.state.changed", state: status === "failed" ? "error" : "ready" });
     }
   }
 
@@ -1102,7 +1113,7 @@ class KoneT3Backend {
       const requestId = text(item.requestId);
       if (forceReplay || !this.emittedApprovals.has(requestId)) {
         this.emittedApprovals.add(requestId);
-        this.emit({
+        this.emitEvent({
           ...base,
           type: "approval.requested",
           requestId,
@@ -1119,7 +1130,7 @@ class KoneT3Backend {
       const requestId = text(item.requestId);
       if (forceReplay || !this.emittedUserInputs.has(requestId)) {
         this.emittedUserInputs.add(requestId);
-        this.emit({
+        this.emitEvent({
           ...base,
           type: "user-input.requested",
           requestId,
@@ -1139,7 +1150,7 @@ class KoneT3Backend {
       return;
     }
     if (text(item.type) === "compaction") {
-      this.emit({
+      this.emitEvent({
         ...this.baseEvent(threadId, provider),
         type: "thread.state.changed",
         state: "compacted",
@@ -1152,7 +1163,7 @@ class KoneT3Backend {
     const runtime = t3RuntimeItem(item);
     if (!runtime || !runId) return;
     const status = t3ItemStatus(item.status);
-    this.emit({
+    this.emitEvent({
       ...base,
       type: status === "completed" || status === "failed" ? "item.completed" : item.status === "running" ? "item.updated" : "item.started",
       item: runtime,
@@ -1166,11 +1177,11 @@ class KoneT3Backend {
     if (!requestId) return;
     const base = this.baseEvent(threadId, provider);
     if (text(request.kind) === "user_input") {
-      this.emit({ ...base, type: "user-input.resolved", requestId, answers: asObject(request.answers) });
+      this.emitEvent({ ...base, type: "user-input.resolved", requestId, answers: asObject(request.answers) });
       return;
     }
     const decision = text(request.decision);
-    this.emit({
+    this.emitEvent({
       ...base,
       type: "approval.resolved",
       requestId,

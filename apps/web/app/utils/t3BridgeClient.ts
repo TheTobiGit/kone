@@ -208,7 +208,23 @@ export function createT3KoneAgentApiParts(
   let unsubscribeDirectEvents: (() => void) | undefined;
   let unsubscribeDaemonEvents: (() => void) | undefined;
   let pairingListenerInstalled = false;
+  const seenCanonicalEvents = new Set<string>();
   const forwardEvent = (event: RuntimeEvent): void => {
+    // SAFETY: only this file's two T3 translators attach the optional canonical key;
+    // it is stripped again before the event reaches kone consumers.
+    const wire = event as RuntimeEvent & { t3EventKey?: string };
+    const canonicalKey = wire.t3EventKey ? `${wire.t3EventKey}:${event.type}` : undefined;
+    if (canonicalKey) {
+      if (seenCanonicalEvents.has(canonicalKey)) return;
+      seenCanonicalEvents.add(canonicalKey);
+      if (seenCanonicalEvents.size > 5_000) {
+        const oldest = seenCanonicalEvents.keys().next().value;
+        if (oldest) seenCanonicalEvents.delete(oldest);
+      }
+      const { t3EventKey: _t3EventKey, ...forwarded } = wire;
+      for (const subscriber of eventSubscribers) subscriber(forwarded);
+      return;
+    }
     for (const subscriber of eventSubscribers) subscriber(event);
   };
   const syncEventSource = async (): Promise<void> => {

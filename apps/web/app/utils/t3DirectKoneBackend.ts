@@ -70,6 +70,7 @@ export class T3DirectKoneBackend {
   private readonly emittedApprovals = new Set<string>();
   private readonly emittedUserInputs = new Set<string>();
   private readonly listeners = new Set<(event: Wire) => void>();
+  private canonicalEventKey: string | undefined;
   private shellStarted = false;
   private shellReady: Promise<void>;
   private resolveShellReady!: () => void;
@@ -90,7 +91,8 @@ export class T3DirectKoneBackend {
   }
 
   private emit(event: Wire): void {
-    for (const listener of this.listeners) listener(event);
+    const emitted = this.canonicalEventKey ? { ...event, t3EventKey: this.canonicalEventKey } : event;
+    for (const listener of this.listeners) listener(emitted);
   }
 
   private async config(force = false): Promise<Wire> {
@@ -766,46 +768,52 @@ export class T3DirectKoneBackend {
       return;
     }
     if (value?.kind !== "event") return;
-    const event = asObject(value.event);
-    const type = text(event.type);
-    const payload = asObject(event.payload);
-    const provider = this.providerForThread({ providerInstanceId: payload.providerInstanceId ?? this.threadMeta(threadId).providerInstanceId });
-    if (type === "run.created" || type === "run.updated") {
-      this.handleRunEvent(threadId, payload, provider);
-      return;
-    }
-    if (type === "turn-item.updated") {
-      this.handleTurnItem(threadId, payload, provider);
-      return;
-    }
-    if (type === "runtime-request.updated") {
-      this.handleRuntimeRequest(threadId, payload, provider);
-      return;
-    }
-    if (type === "provider-thread.updated") {
-      const usage = asObject(payload.contextUsage);
-      if (usage.usedTokens !== undefined) {
-        this.emit({
-          ...this.baseEvent(threadId, provider),
-          type: "thread.token-usage.updated",
-          usage: {
-            contextUsed: Number(usage.usedTokens) || 0,
-            ...(usage.maxTokens !== undefined ? { contextWindow: Number(usage.maxTokens) || 0 } : {}),
-            ...(usage.inputTokens !== undefined ? { input: Number(usage.inputTokens) || 0 } : {}),
-            ...(usage.outputTokens !== undefined ? { output: Number(usage.outputTokens) || 0 } : {}),
-            ...(usage.totalProcessedTokens !== undefined ? { total: Number(usage.totalProcessedTokens) || 0 } : {}),
-            ...(usage.cachedInputTokens !== undefined ? { cacheReadTokens: Number(usage.cachedInputTokens) || 0 } : {}),
-            ...(usage.compactsAutomatically !== undefined ? { compactsAutomatically: usage.compactsAutomatically === true } : {}),
-          },
-        });
+    const previousKey = this.canonicalEventKey;
+    this.canonicalEventKey = typeof value.sequence === "number" ? `${threadId}:${value.sequence}` : undefined;
+    try {
+      const event = asObject(value.event);
+      const type = text(event.type);
+      const payload = asObject(event.payload);
+      const provider = this.providerForThread({ providerInstanceId: payload.providerInstanceId ?? this.threadMeta(threadId).providerInstanceId });
+      if (type === "run.created" || type === "run.updated") {
+        this.handleRunEvent(threadId, payload, provider);
+        return;
       }
-      return;
-    }
-    if (type === "thread.updated") {
-      this.upsertThread(payload);
-      if (text(payload.title)) {
-        this.emit({ ...this.baseEvent(threadId, provider), type: "thread.title.updated", title: text(payload.title) });
+      if (type === "turn-item.updated") {
+        this.handleTurnItem(threadId, payload, provider);
+        return;
       }
+      if (type === "runtime-request.updated") {
+        this.handleRuntimeRequest(threadId, payload, provider);
+        return;
+      }
+      if (type === "provider-thread.updated") {
+        const usage = asObject(payload.contextUsage);
+        if (usage.usedTokens !== undefined) {
+          this.emit({
+            ...this.baseEvent(threadId, provider),
+            type: "thread.token-usage.updated",
+            usage: {
+              contextUsed: Number(usage.usedTokens) || 0,
+              ...(usage.maxTokens !== undefined ? { contextWindow: Number(usage.maxTokens) || 0 } : {}),
+              ...(usage.inputTokens !== undefined ? { input: Number(usage.inputTokens) || 0 } : {}),
+              ...(usage.outputTokens !== undefined ? { output: Number(usage.outputTokens) || 0 } : {}),
+              ...(usage.totalProcessedTokens !== undefined ? { total: Number(usage.totalProcessedTokens) || 0 } : {}),
+              ...(usage.cachedInputTokens !== undefined ? { cacheReadTokens: Number(usage.cachedInputTokens) || 0 } : {}),
+              ...(usage.compactsAutomatically !== undefined ? { compactsAutomatically: usage.compactsAutomatically === true } : {}),
+            },
+          });
+        }
+        return;
+      }
+      if (type === "thread.updated") {
+        this.upsertThread(payload);
+        if (text(payload.title)) {
+          this.emit({ ...this.baseEvent(threadId, provider), type: "thread.title.updated", title: text(payload.title) });
+        }
+      }
+    } finally {
+      this.canonicalEventKey = previousKey;
     }
   }
 
