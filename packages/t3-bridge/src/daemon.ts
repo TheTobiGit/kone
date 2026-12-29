@@ -901,6 +901,7 @@ class KoneT3Backend {
   private async storedThread(threadId: string): Promise<Wire | null> {
     const projection = await this.maybeProjection(threadId);
     if (!projection) return null;
+    this.emitPendingRuntimeRequests(threadId, projection);
     await this.subscribeThread(threadId);
     await this.ensureShell();
     const shell = this.threadMeta(threadId);
@@ -947,7 +948,7 @@ class KoneT3Backend {
     for (const item of source) {
       if (!pending.has(text(item.requestId))) continue;
       if (text(item.type) !== "approval_request" && text(item.type) !== "user_input_request") continue;
-      this.handleTurnItem(threadId, item, provider);
+      this.handleTurnItem(threadId, item, provider, true);
     }
   }
 
@@ -1061,12 +1062,12 @@ class KoneT3Backend {
     }
   }
 
-  private handleTurnItem(threadId: string, item: Wire, provider: ProviderKind): void {
+  private handleTurnItem(threadId: string, item: Wire, provider: ProviderKind, forceReplay = false): void {
     const runId = text(item.runId);
     const base = { ...this.baseEvent(threadId, provider), turnId: runId };
     if (text(item.type) === "approval_request" && text(item.requestId)) {
       const requestId = text(item.requestId);
-      if (!this.emittedApprovals.has(requestId)) {
+      if (forceReplay || !this.emittedApprovals.has(requestId)) {
         this.emittedApprovals.add(requestId);
         this.emit({
           ...base,
@@ -1083,7 +1084,7 @@ class KoneT3Backend {
     }
     if (text(item.type) === "user_input_request" && text(item.requestId)) {
       const requestId = text(item.requestId);
-      if (!this.emittedUserInputs.has(requestId)) {
+      if (forceReplay || !this.emittedUserInputs.has(requestId)) {
         this.emittedUserInputs.add(requestId);
         this.emit({
           ...base,
