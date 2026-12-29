@@ -832,7 +832,7 @@ export class T3DirectKoneBackend {
     let sourcePoint: Wire = { type: "latest_stable" };
     if (text(input.kind) === "branch") {
       const throughBlockId = text(input.throughBlockId);
-      const run = asArray(source.runs).find((candidate) => text(candidate.userMessageId) === throughBlockId);
+      const run = asArray(source.runs).find((candidate) => text(candidate.id) === throughBlockId || text(candidate.userMessageId) === throughBlockId);
       if (!run) throw new Error(`Branch source block not found: ${throughBlockId}`);
       sourcePoint = { type: "run", runId: text(run.id) };
     }
