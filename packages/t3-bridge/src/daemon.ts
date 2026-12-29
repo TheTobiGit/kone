@@ -1153,12 +1153,14 @@ class KoneT3Backend {
 
 const readBody = async (request: IncomingMessage): Promise<string> =>
   await new Promise((resolve, reject) => {
-    let body = "";
-    request.on("data", (chunk) => {
-      body += chunk;
-      if (body.length > 100 * 1024 * 1024) request.destroy(new Error("request too large"));
+    const chunks: Buffer[] = [];
+    let length = 0;
+    request.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      length += chunk.length;
+      if (length > 100 * 1024 * 1024) request.destroy(new Error("request too large"));
     });
-    request.on("end", () => resolve(body));
+    request.on("end", () => resolve(Buffer.concat(chunks, length).toString("utf8")));
     request.on("error", reject);
   });
 
