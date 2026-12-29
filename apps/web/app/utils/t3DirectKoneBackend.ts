@@ -33,6 +33,7 @@ type SessionRecord = {
 export type T3DirectKoneBackendOptions = {
   replayAsCodex: boolean;
   projectAliases?: Record<string, string>;
+  authorizedFetch?: (path: string) => Promise<Response>;
 };
 
 const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
@@ -68,6 +69,7 @@ export class T3DirectKoneBackend {
   private readonly shellThreads = new Map<string, Wire>();
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly threadMessages = new Map<string, Map<string, Wire>>();
+  private readonly threadHistory = new Map<string, { cursor: string | null; hasMore: boolean }>();
   private readonly subscribedThreads = new Set<string>();
   private readonly runStates = new Map<string, Map<string, string>>();
   private readonly runOrdering = new Map<string, Map<string, { position: number; ordinal: number }>>();
@@ -220,12 +222,17 @@ export class T3DirectKoneBackend {
     }
   }
 
-  private async subscribeThread(threadId: string, afterSequence?: number): Promise<void> {
+  private async subscribeThread(threadId: string): Promise<void> {
     if (this.subscribedThreads.has(threadId)) return;
     this.subscribedThreads.add(threadId);
     await this.rpc.subscribe(
       "orchestration.subscribeThread",
-      { threadId, eventLogId: "unknown", requestCompletionMarker: true, ...(afterSequence !== undefined ? { afterSequence } : {}) },
+      {
+        threadId,
+        eventLogId: "unknown",
+        requestCompletionMarker: true,
+        acceptBoundedSnapshot: true,
+      },
       (values) => {
         for (const value of values) this.handleThreadValue(threadId, value);
       },
@@ -419,7 +426,6 @@ export class T3DirectKoneBackend {
     if (existingBefore) await this.subscribeThread(threadId);
 
     let projection: Wire;
-    let launchSequence: number | undefined;
     if (!existingBefore) {
       const project = await this.ensureProject(session.cwd);
       const title = prompt.trim().split(/\s+/).slice(0, 8).join(" ").slice(0, 80) || "New thread";
@@ -443,8 +449,7 @@ export class T3DirectKoneBackend {
       );
       projection = launchResult.projection;
       this.upsertThread(asObject(projection?.thread));
-      launchSequence = typeof launchResult.sequence === "number" ? launchResult.sequence : undefined;
-      await this.subscribeThread(threadId, launchSequence);
+      await this.subscribeThread(threadId);
       const launchedRun = asArray(projection?.runs).at(-1);
       if (launchedRun && text(launchedRun.status) !== "queued") {
         const runId = text(launchedRun.id);
@@ -764,8 +769,45 @@ export class T3DirectKoneBackend {
   }
 
 
+  private async historyWindow(threadId: string): Promise<{ cursor: string | null; hasMore: boolean } | undefined> {
+    await this.subscribeThread(threadId);
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline) {
+      const window = this.threadHistory.get(threadId);
+      if (window) return window;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return undefined;
+  }
+
+  private async historyPage(threadId: string, cursor: string): Promise<Wire> {
+    if (!this.options.authorizedFetch) throw new Error("T3 authenticated HTTP is unavailable");
+    const response = await this.options.authorizedFetch(
+      `/api/orchestration/threads/${encodeURIComponent(threadId)}/history?cursor=${encodeURIComponent(cursor)}`,
+    );
+    if (!response.ok) throw new Error(`T3 thread history failed (${response.status})`);
+    return await response.json();
+  }
+
   async compactions(threadId: string): Promise<Wire[]> {
-    return t3CompactionRecords(await this.projection(threadId));
+    const projection = await this.projection(threadId);
+    const items = new Map<string, Wire>();
+    const addItems = (source: unknown): void => {
+      for (const visible of asArray(source)) {
+        const item = asObject(visible.item ?? visible);
+        if (text(item.id)) items.set(text(item.id), item);
+      }
+    };
+    addItems(projection.visibleTurnItems);
+    addItems(projection.turnItems);
+    const window = await this.historyWindow(threadId).catch(() => undefined);
+    let cursor = window?.hasMore ? window.cursor : null;
+    for (let pages = 0; cursor && pages < 200; pages += 1) {
+      const page = await this.historyPage(threadId, cursor);
+      addItems(page.items);
+      cursor = page.hasMoreHistory === true ? text(page.nextCursor) || null : null;
+    }
+    return t3CompactionRecords({ thread: projection.thread, turnItems: [...items.values()] });
   }
 
   async turnTraces(threadId: string): Promise<Wire[]> {
@@ -892,6 +934,10 @@ export class T3DirectKoneBackend {
   private handleThreadValue(threadId: string, value: Wire): void {
     if (value?.kind === "snapshot") {
       const projection = asObject(value.projection);
+      this.threadHistory.set(threadId, {
+        cursor: text(value.historyCursor) || null,
+        hasMore: value.hasMoreHistory === true,
+      });
       this.upsertThread(asObject(projection.thread));
       const messages = this.messageMap(threadId);
       for (const message of asArray(projection.messages)) {

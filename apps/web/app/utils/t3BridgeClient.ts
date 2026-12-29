@@ -23,6 +23,7 @@ export type T3BridgeClientOptions = {
   token: string;
   serverUrl?: string;
   mintTicket?: () => Promise<T3DirectTicketMint>;
+  authorizedFetch?: (path: string) => Promise<Response>;
   /** Whether canonical T3 is currently usable. Pairing can flip this without a reload. */
   directActive?: () => Promise<boolean>;
   replayAsCodex?: boolean;
@@ -94,6 +95,7 @@ export function createT3KoneAgentApiParts(
   const directBackendOptions = {
     replayAsCodex: options.replayAsCodex === true,
     projectAliases: options.projectAliases,
+    authorizedFetch: options.authorizedFetch,
   };
   const directBackend = direct ? new T3DirectKoneBackend(direct, directBackendOptions) : undefined;
   const useDirect = async (): Promise<boolean> => {

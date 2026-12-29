@@ -40,6 +40,10 @@ export default defineNuxtPlugin({
         throw new Error("T3 pairing required");
       };
       clientOptions.directActive = async () => await dpopSession.hasSession().catch(() => false);
+      clientOptions.authorizedFetch = async (path) => {
+        if (await dpopSession.hasSession().catch(() => false)) return dpopSession.authorizedFetch(path);
+        throw new Error("T3 pairing required");
+      };
     }
     if (projectAliases) clientOptions.projectAliases = projectAliases;
     // SAFETY: the dev stand-in exposes only its reach type, while a real shell

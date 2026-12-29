@@ -49,6 +49,7 @@ export type T3DpopSession = {
   hasSession: () => Promise<boolean>;
   pair: (bootstrapCredential: string) => Promise<void>;
   mintTicket: () => Promise<T3MintedTicket>;
+  authorizedFetch: (path: string) => Promise<Response>;
   clear: () => Promise<void>;
 };
 
@@ -351,6 +352,25 @@ export function createT3DpopSession(options: { httpBaseUrl: string }): T3DpopSes
       return { ticket, dpopProof: upgradeProof };
   };
 
+  const authorizedFetch = async (path: string): Promise<Response> => {
+      const key = await loadKey();
+      const token = await accessToken();
+      const url = new URL(path, baseUrl);
+      const proof = await createProof({
+        key,
+        method: "GET",
+        url: url.toString(),
+        accessToken: token,
+      });
+      return await fetch(url, {
+        headers: {
+          authorization: `DPoP ${token}`,
+          dpop: proof,
+          "x-t3-orchestration-protocol": "2",
+        },
+      });
+  };
+
   const clear = async (): Promise<void> => {
     await idbDelete(sessionId);
   };
@@ -359,6 +379,7 @@ export function createT3DpopSession(options: { httpBaseUrl: string }): T3DpopSes
     hasSession: () => serialized(hasSession),
     pair: (bootstrapCredential) => serialized(() => pair(bootstrapCredential)),
     mintTicket: () => serialized(mintTicket),
+    authorizedFetch: (path) => serialized(() => authorizedFetch(path)),
     clear: () => serialized(clear),
   };
 }
