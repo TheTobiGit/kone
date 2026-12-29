@@ -564,11 +564,22 @@ export class T3DirectKoneBackend {
   }
 
   async dispatchSimple(type: string, payload: Wire): Promise<Wire> {
-    return await this.rpc.call("orchestration.dispatchCommand", {
+    const command = () => ({
       type,
       commandId: uuid(),
       ...payload,
     });
+    if (typeof payload.threadId !== "string") return await this.rpc.call("orchestration.dispatchCommand", command());
+    const deadline = Date.now() + 2_000;
+    for (;;) {
+      try {
+        return await this.rpc.call("orchestration.dispatchCommand", command());
+      } catch (error) {
+        const missing = error instanceof Error && error.message.includes("No orchestration projection exists for thread");
+        if (!missing || Date.now() >= deadline) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
   }
 
   async visitThread(threadId: string, at: number): Promise<void> {
