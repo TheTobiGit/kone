@@ -1,5 +1,5 @@
 import { desktopBridge } from "~/utils/desktopBridge";
-import { createT3KoneAgentApi } from "~/utils/t3BridgeClient";
+import { createT3KoneAgentApiParts } from "~/utils/t3BridgeClient";
 import type { KoneAgentApi, KoneDesktopApi } from "~/types/desktop";
 
 // Feature-flagged backend seam: with the bridge enabled, the T3-backed agent
@@ -14,7 +14,7 @@ export default defineNuxtPlugin({
     const base = desktopBridge();
     // SAFETY: the dev stand-in exposes only its reach type, while a real shell
     // carries the full agent API; unmigrated methods are passed through when present.
-    const agent = createT3KoneAgentApi(base?.agent as KoneAgentApi | undefined, {
+    const { api: agent, overrides, historyOverrides } = createT3KoneAgentApiParts(base?.agent as KoneAgentApi | undefined, {
       url: config.public.t3BridgeUrl || "http://127.0.0.1:4319",
       token: config.public.t3BridgeToken,
     });
@@ -85,12 +85,36 @@ export default defineNuxtPlugin({
     // SAFETY: browser-dev has no native shell object; the composed object uses
     // real shell/dev-bridge surfaces when present and the explicit inert
     // browser-dev answers above for unmigrated domains.
-    window.koneDesktop = {
+    const composed = {
       ...inert,
       ...shell,
       ...base,
       platform: shell?.platform ?? "web",
       agent,
     } as KoneDesktopApi;
+    let replaced = false;
+    try {
+      window.koneDesktop = composed;
+      replaced = window.koneDesktop === composed;
+    } catch {
+      replaced = false;
+    }
+    if (!replaced) {
+      const target = window.koneDesktop;
+      if (!target?.installAgentOverride) {
+        throw new Error("KONE_BACKEND=t3 requires a desktop shell with the agent override seam");
+      }
+      for (const [key, method] of Object.entries(overrides)) {
+        if (!method) continue;
+        // SAFETY: the dotted path carries the method's real contract; the shell
+        // registration type is intentionally opaque because every path differs.
+        target.installAgentOverride(key, method as (...args: never[]) => void);
+      }
+      for (const [key, method] of Object.entries(historyOverrides)) {
+        if (!method) continue;
+        // SAFETY: same dotted-path contract as the top-level agent methods.
+        target.installAgentOverride(`history.${key}`, method as (...args: never[]) => void);
+      }
+    }
   },
 });

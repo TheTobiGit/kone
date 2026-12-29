@@ -1112,4 +1112,55 @@ const api = {
   },
 };
 
-contextBridge.exposeInMainWorld("koneDesktop", api);
+// oxlint-disable anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening
+// The contextBridge method-override seam is intentionally structural: function
+// values cross worlds as opaque proxies, while each registered path keeps the
+// statically typed method contract declared by the surrounding agent API.
+type AgentOverride = (...args: unknown[]) => unknown;
+const agentOverrides = new Map<string, AgentOverride>();
+
+function isMethodContainer(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Wrap the agent surface in a method-dispatch layer while keeping the exposed
+ *  object shape stable. Electron freezes context-bridge objects, so a renderer
+ *  feature flag cannot replace `window.koneDesktop.agent`; it can only register
+ *  individual methods through the callable seam below. Unregistered paths keep
+ *  their original IPC implementations. */
+function wrapAgentMethods<T>(source: T, path: string[] = []): T {
+  if (typeof source === "function") {
+    const key = path.join(".");
+    // SAFETY: the wrapper preserves the method's runtime signature; unknown is
+    // only the transport-level argument shape at this dynamic dispatch boundary.
+    const original = source as unknown as AgentOverride;
+    // SAFETY: T is the original function type; the wrapper is signature-compatible.
+    return ((...args: unknown[]) => {
+      const override = agentOverrides.get(key);
+      if (override) return override(...args);
+      return original(...args);
+    }) as T;
+  }
+  if (!isMethodContainer(source)) return source;
+  const wrapped: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(source)) {
+    wrapped[key] = wrapAgentMethods(value, [...path, key]);
+  }
+  // SAFETY: every property is recursively preserved with the same shape.
+  return wrapped as T;
+}
+
+api.agent = wrapAgentMethods(api.agent);
+
+const exposedApi = {
+  ...api,
+  installAgentOverride: (path: string, method: (...args: never[]) => unknown): void => {
+    if (!path || typeof method !== "function") return;
+    // SAFETY: contextBridge proxies callable arguments across the isolated
+    // world; the dispatch wrapper supplies the runtime argument list.
+    agentOverrides.set(path, method as AgentOverride);
+  },
+};
+
+// oxlint-enable anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening
+contextBridge.exposeInMainWorld("koneDesktop", exposedApi);

@@ -20,12 +20,19 @@ export type T3BridgeClientOptions = {
 
 type JsonResult = { ok: true; result: unknown } | { ok: false; error?: string };
 
+export type T3KoneAgentApiParts = {
+  api: KoneAgentApi;
+  overrides: Partial<KoneAgentApi>;
+  historyOverrides: Partial<KoneAgentHistoryApi>;
+};
+
+
 /** Browser/dev client for the local T3 bridge daemon. The daemon is loopback-only;
  * production packaging still needs a stronger bootstrap/secret story. */
-export function createT3KoneAgentApi(
+export function createT3KoneAgentApiParts(
   fallback: KoneAgentApi | undefined,
   options: T3BridgeClientOptions,
-): KoneAgentApi {
+): T3KoneAgentApiParts {
   const listeners = new Set<(event: RuntimeEvent) => void>();
   let socket: WebSocket | undefined;
 
@@ -130,9 +137,17 @@ export function createT3KoneAgentApi(
 
   // SAFETY: every method not overridden here is deliberately still served by
   // the existing bridge while the migration is feature-flagged.
-  return {
+  const api = {
     ...base,
     ...overrides,
     history,
   } as KoneAgentApi;
+  return { api, overrides, historyOverrides };
+}
+
+export function createT3KoneAgentApi(
+  fallback: KoneAgentApi | undefined,
+  options: T3BridgeClientOptions,
+): KoneAgentApi {
+  return createT3KoneAgentApiParts(fallback, options).api;
 }
