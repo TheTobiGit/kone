@@ -99,6 +99,8 @@ export class T3KoneBackend {
   private readonly childSubagentLinks = new Map<string, Wire>();
   private readonly subscribedChildThreads = new Set<string>();
   private readonly subscribingChildThreads = new Set<string>();
+  private readonly taskListSubscriptions = new Set<string>();
+  private readonly taskListSubscribing = new Set<string>();
   private readonly listeners = new Set<(event: Wire) => void>();
   private canonicalEventKey: string | undefined;
   private shellStarted = false;
@@ -2251,6 +2253,50 @@ export class T3KoneBackend {
 
   async turnTraces(threadId: string): Promise<Wire[]> {
     return t3TurnTraces(await this.projection(threadId), (instanceId) => this.canonicalProvider(instanceId));
+  }
+
+  private canonicalTaskList(value: unknown, threadId: string): Wire | null {
+    const row = asObject(value);
+    const revision = Number(row.revision);
+    if (!Number.isInteger(revision) || revision < 1 || !Array.isArray(row.tasks)) return null;
+    return {
+      threadId,
+      tasks: row.tasks,
+      revision,
+      updatedAt: isoMs(row.updatedAt),
+    };
+  }
+
+  private async ensureTaskListSubscription(threadId: string): Promise<void> {
+    if (this.taskListSubscriptions.has(threadId) || this.taskListSubscribing.has(threadId)) return;
+    this.taskListSubscribing.add(threadId);
+    try {
+      await this.rpc.subscribe("kone.tasksSubscribe", { threadId }, (values) => {
+        for (const value of values) {
+          const event = asObject(value);
+          if (event.type !== "list") continue;
+          const list = this.canonicalTaskList(event.list, threadId);
+          if (!list) continue;
+          this.emit({
+            type: "thread.tasks-updated",
+            threadId,
+            tasks: list.tasks,
+            revision: list.revision,
+            updatedAt: list.updatedAt,
+          });
+        }
+      });
+      this.taskListSubscriptions.add(threadId);
+    } finally {
+      this.taskListSubscribing.delete(threadId);
+    }
+  }
+
+  /** The additive kone-server task list for a canonical thread. Stock T3
+   * servers do not implement this namespace; kone-server distributions do. */
+  async taskList(threadId: string): Promise<Wire | null> {
+    await this.ensureTaskListSubscription(threadId);
+    return this.canonicalTaskList(await this.rpc.call("kone.tasksGet", { threadId }), threadId);
   }
 
   async queuedTurns(threadId: string): Promise<Wire[]> {

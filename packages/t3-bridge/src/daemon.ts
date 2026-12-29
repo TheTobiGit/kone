@@ -532,6 +532,8 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.readVisualSource(text(args[0]));
       case "agent.showAttachmentInFolder":
         return await this.showAttachment(text(args[0]));
+      case "agent.tasks.get":
+        return await this.taskList(text(args[0]));
       case "agent.queuedTurns":
         return await this.queuedTurns(text(args[0]));
       case "agent.cancelQueuedTurn":

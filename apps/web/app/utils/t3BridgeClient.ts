@@ -627,6 +627,12 @@ export function createT3KoneAgentApiParts(
           () => call("agent.readVisualSource", [attachmentId]),
         )
       : (attachmentId) => call("agent.readVisualSource", [attachmentId]),
+    taskList: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.taskList(threadId),
+          () => call("agent.tasks.get", [threadId]),
+        )
+      : (threadId) => call("agent.tasks.get", [threadId]),
     queuedTurns: directBackend
       ? (threadId) => directOrDaemon(
           () => directBackend.queuedTurns(threadId),
