@@ -17,6 +17,7 @@ import {
   type T3BridgeProviderKind as ProviderKind,
 } from "@kone/t3-client/providerSurface";
 import { t3CompactionRecords, t3InternalPreparationItem, t3ItemStatus, t3ProjectionBlocks, t3RuntimeItem, t3SubagentSnapshot } from "@kone/t3-client/threadSurface";
+import { createRequire } from "node:module";
 import { t3QueuedTurnRows } from "@kone/t3-client/queueSurface";
 import { t3TurnTraces } from "@kone/t3-client/traceSurface";
 import { t3WorkspaceStep, t3WorktreeSetupSnapshot } from "@kone/t3-client/worktreeSurface";
@@ -24,6 +25,16 @@ import { t3PendingGate, t3SpawnedChildrenPage, t3SpawnedThread, t3SpawnedThreadM
 
 
 type Wire = any;
+
+// agent-core is a workspace dependency, but compiling its whole source tree through this
+// package's narrower Bun types exposes unrelated fetch-type drift. Keep the export writer
+// runtime-linked here while the daemon's public wire remains structural.
+const writeThreadExport = createRequire(import.meta.url)("@kone/agent-core/threadExport").exportThread as (
+  store: never,
+  threadId: string,
+  format: string,
+  filePath: string,
+) => Wire;
 
 type SessionRecord = {
   threadId: string;
@@ -2150,6 +2161,36 @@ class KoneT3Backend {
   }
 
 
+  private async exportCanonicalThread(threadId: string, format: string, filePath: string): Promise<Wire> {
+    const stored = await this.storedThread(threadId).catch(() => null);
+    const blocks = asArray(stored?.blocks);
+    const { blocks: _blocks, ...meta } = asObject(stored);
+    const compactions = stored ? await this.compactions(threadId).catch(() => []) : [];
+    const usage = stored
+      ? (await this.turnTraces(threadId).catch(() => [])).map((row: Wire) => ({ ...row, usageSessionId: null }))
+      : [];
+    const store = {
+      threadExists: () => stored !== null,
+      threadMeta: () => (stored ? meta : null),
+      loadThreadPage: (_threadId: string, options?: Wire) => {
+        if (!stored) return null;
+        const limit = Math.max(1, Number(options?.limit) || 50);
+        const end = options?.cursor ? Math.max(0, Number(options.cursor) || blocks.length) : blocks.length;
+        const start = Math.max(0, end - limit);
+        return {
+          threadId,
+          meta,
+          blocks: blocks.slice(start, end),
+          nextCursor: start > 0 ? String(start) : null,
+          hasMore: start > 0,
+        };
+      },
+      listCompactions: () => compactions,
+      listTurnUsage: () => usage,
+    };
+    return writeThreadExport(store as never, threadId, format, filePath);
+  }
+
   private async historyWindow(threadId: string): Promise<{ cursor: string | null; hasMore: boolean } | undefined> {
     await this.subscribeThread(threadId);
     const deadline = Date.now() + 2_000;
@@ -2795,6 +2836,8 @@ class KoneT3Backend {
         return await this.spawnChildren(text(args[0]));
       case "agent.spawnChildrenPage":
         return await this.spawnChildrenPage(text(args[0]), asObject(args[1]));
+      case "agent.exportThread":
+        return await this.exportCanonicalThread(text(args[0]), text(args[1]), text(args[2]));
       case "agent.history.list":
         return await this.historyList(text(args[0]), asObject(args[1]));
       case "agent.history.latest": {

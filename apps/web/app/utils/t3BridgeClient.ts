@@ -486,6 +486,9 @@ export function createT3KoneAgentApiParts(
           () => call("agent.getAttachmentUrl", [attachmentId]),
         )
       : (attachmentId) => call("agent.getAttachmentUrl", [attachmentId]),
+    // Export writes through the local daemon even when direct transport owns the thread:
+    // browsers cannot write the picked path, and canonical rows must not fall back to kone's old store.
+    exportThread: (threadId, format, filePath) => call("agent.exportThread", [threadId, format, filePath]),
     getAttachmentPath: (attachmentId) => call("agent.getAttachmentPath", [attachmentId]),
     showAttachmentInFolder: (attachmentId) => call("agent.showAttachmentInFolder", [attachmentId]),
     readVisualSource: directBackend && options.serverUrl
