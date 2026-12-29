@@ -845,6 +845,27 @@ class KoneT3Backend {
     return ids;
   }
 
+  private async stopSubagent(threadId: string, toolUseId: string): Promise<void> {
+    const projection = await this.rpc.call("orchestration.getThreadProjection", {
+      threadId,
+      fields: ["subagents"],
+    });
+    const subagent = asArray(projection.subagents).find((candidate) => text(candidate.id) === toolUseId);
+    const runId = text(subagent?.runId);
+    if (!runId) throw new Error(`Unknown active subagent ${toolUseId}`);
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "subagent.stop",
+      commandId: randomUUID(),
+      threadId,
+      runId,
+      subagentId: toolUseId,
+    });
+  }
+
+  private async steerSubagent(_threadId: string, toolUseId: string, _message: string): Promise<void> {
+    throw new Error(`Canonical T3 cannot steer subagent ${toolUseId} yet`);
+  }
+
   private async interrupt(threadId: string): Promise<void> {
     const projection = await this.projection(threadId);
     const run = this.activeRun(projection) ?? asArray(projection?.runs).find((candidate) => text(candidate.status) === "queued");
@@ -2406,6 +2427,10 @@ class KoneT3Backend {
         return await this.sendTurn(asObject(args[0]));
       case "agent.steerTurn":
         return await this.sendTurn({ ...asObject(args[0]), dispatchMode: "steer" });
+      case "agent.stopSubagent":
+        return await this.stopSubagent(String(args[0]), String(args[1]));
+      case "agent.steerSubagent":
+        return await this.steerSubagent(String(args[0]), String(args[1]), String(args[2]));
       case "agent.interrupt":
         await this.interrupt(text(args[0]));
         return null;

@@ -676,6 +676,27 @@ export class T3DirectKoneBackend {
     return ids;
   }
 
+  async stopSubagent(threadId: string, toolUseId: string): Promise<void> {
+    const projection = await this.rpc.call("orchestration.getThreadProjection", {
+      threadId,
+      fields: ["subagents"],
+    });
+    const subagent = asArray(projection.subagents).find((candidate) => text(candidate.id) === toolUseId);
+    const runId = text(subagent?.runId);
+    if (!runId) throw new Error(`Unknown active subagent ${toolUseId}`);
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "subagent.stop",
+      commandId: uuid(),
+      threadId,
+      runId,
+      subagentId: toolUseId,
+    });
+  }
+
+  async steerSubagent(_threadId: string, toolUseId: string, _message: string): Promise<void> {
+    throw new Error(`Canonical T3 cannot steer subagent ${toolUseId} yet`);
+  }
+
   async interrupt(threadId: string): Promise<void> {
     const projection = await this.projection(threadId);
     const run = this.activeRun(projection) ?? asArray(projection?.runs).find((candidate) => text(candidate.status) === "queued");

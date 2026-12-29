@@ -336,6 +336,18 @@ export function createT3KoneAgentApiParts(
           () => call("agent.stopChain", [threadId]),
         )
       : (threadId) => call("agent.stopChain", [threadId]),
+    stopSubagent: directBackend
+      ? (threadId, toolUseId) => directOrDaemon(
+          () => directBackend.stopSubagent(threadId, toolUseId),
+          () => call<void>("agent.stopSubagent", [threadId, toolUseId]),
+        )
+      : (threadId, toolUseId) => call<void>("agent.stopSubagent", [threadId, toolUseId]),
+    steerSubagent: directBackend
+      ? (threadId, toolUseId, message) => directOrDaemon(
+          () => directBackend.steerSubagent(threadId, toolUseId, message),
+          () => call<void>("agent.steerSubagent", [threadId, toolUseId, message]),
+        )
+      : (threadId, toolUseId, message) => call<void>("agent.steerSubagent", [threadId, toolUseId, message]),
     interrupt: directBackend
       ? (threadId) => directOrDaemon(
           async () => {
