@@ -1182,6 +1182,9 @@ class KoneT3Backend {
       case "agent.stopSession":
         await this.interrupt(text(args[0]));
         return null;
+      case "agent.cancelWorkspace":
+        await this.rpc.call("worktreeSetup.cancel", { threadId: text(args[0]) });
+        return null;
       case "agent.respond":
         await this.respond(text(args[0]), text(args[1]), text(args[2]));
         return null;
