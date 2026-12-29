@@ -17,9 +17,11 @@ type Pending = {
   onChunk?: (values: Wire[]) => void;
 };
 
+export type T3DirectTicketMint = string | { ticket: string; dpopProof?: string };
+
 export type T3DirectRpcClientOptions = {
   httpUrl: string;
-  mintTicket: () => Promise<string>;
+  mintTicket: () => Promise<T3DirectTicketMint>;
 };
 
 export type T3DirectRpcClient = {
@@ -44,13 +46,14 @@ export function createT3DirectRpcClient(options: T3DirectRpcClientOptions): T3Di
   const pending = new Map<number, Pending>();
 
 
-  const wsUrl = (ticket: string): string => {
+  const wsUrl = (ticket: string, dpopProof?: string): string => {
     const url = new URL(options.httpUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.pathname = "/ws";
     url.search = "";
     url.searchParams.set("orchestrationProtocol", "2");
     url.searchParams.set("wsTicket", ticket);
+    if (dpopProof) url.searchParams.set("dpop", dpopProof);
     return url.toString();
   };
 
@@ -106,9 +109,11 @@ export function createT3DirectRpcClient(options: T3DirectRpcClientOptions): T3Di
     if (socket?.readyState === WebSocket.OPEN) return;
     if (opening) return opening;
     opening = (async () => {
-      const ticket = await options.mintTicket();
+      const issued = await options.mintTicket();
+      const ticket = typeof issued === "string" ? issued : issued.ticket;
+      const dpopProof = typeof issued === "string" ? undefined : issued.dpopProof;
       await new Promise<void>((resolve, reject) => {
-        const next = new WebSocket(wsUrl(ticket));
+        const next = new WebSocket(wsUrl(ticket, dpopProof));
         socket = next;
         const timeout = window.setTimeout(() => {
           next.close();

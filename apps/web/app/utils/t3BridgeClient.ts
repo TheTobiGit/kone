@@ -15,14 +15,14 @@ import type {
   UserInputAnswers,
   UserInputAnswerAttachments,
 } from "~/types/desktop";
-import { createT3DirectRpcClient } from "~/utils/t3DirectRpcClient";
+import { createT3DirectRpcClient, type T3DirectTicketMint } from "~/utils/t3DirectRpcClient";
 import { T3DirectKoneBackend } from "~/utils/t3DirectKoneBackend";
 
 export type T3BridgeClientOptions = {
   url: string;
   token: string;
   serverUrl?: string;
-  mintTicket?: () => Promise<string>;
+  mintTicket?: () => Promise<T3DirectTicketMint>;
   replayAsCodex?: boolean;
   projectAliases?: Record<string, string>;
 };

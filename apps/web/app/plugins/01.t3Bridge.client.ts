@@ -1,5 +1,6 @@
 import { desktopBridge } from "~/utils/desktopBridge";
 import { createT3KoneAgentApiParts, type T3BridgeClientOptions } from "~/utils/t3BridgeClient";
+import { createT3DpopSession } from "~/utils/t3DpopSession";
 import type { KoneAgentApi, KoneDesktopApi } from "~/types/desktop";
 
 // Feature-flagged backend seam: with the bridge enabled, the T3-backed agent
@@ -8,7 +9,7 @@ import type { KoneAgentApi, KoneDesktopApi } from "~/types/desktop";
 export default defineNuxtPlugin({
   name: "t3-bridge",
   dependsOn: ["dev-bridge"],
-  setup() {
+  async setup() {
     const config = useRuntimeConfig();
     if (config.public.koneBackend !== "t3") return;
     const base = desktopBridge();
@@ -31,14 +32,17 @@ export default defineNuxtPlugin({
       replayAsCodex: config.public.t3Replay === true,
     };
     const shell = window.koneDesktop;
+    const serverUrl = config.public.t3ServerUrl || undefined;
+    const dpopSession = serverUrl ? createT3DpopSession({ httpBaseUrl: serverUrl }) : undefined;
+    let brokerMint: (() => Promise<string>) | undefined;
     if (shell?.t3DirectConfigured && shell.mintT3WebSocketTicket) {
-      clientOptions.mintTicket = async () => {
+      brokerMint = async () => {
         const ticket = await shell.mintT3WebSocketTicket?.();
         if (!ticket) throw new Error("T3 websocket ticket broker failed");
         return ticket;
       };
     } else if (!shell && config.public.t3DirectBrokerConfigured) {
-      clientOptions.mintTicket = async () => {
+      brokerMint = async () => {
         const response = await fetch("/api/kone-t3/websocket-ticket", { method: "POST" });
         if (!response.ok) throw new Error(`T3 websocket ticket broker failed (${response.status})`);
         // SAFETY: the local Nitro broker owns this small `{ ticket }` response contract.
@@ -47,6 +51,16 @@ export default defineNuxtPlugin({
         if (!ticket) throw new Error("T3 websocket ticket broker response was malformed");
         return ticket;
       };
+    }
+    if (dpopSession) {
+      const paired = await dpopSession.hasSession().catch(() => false);
+      if (paired || brokerMint) {
+        clientOptions.mintTicket = async () => {
+          if (await dpopSession.hasSession().catch(() => false)) return dpopSession.mintTicket();
+          if (brokerMint) return brokerMint();
+          throw new Error("T3 pairing required");
+        };
+      }
     }
     if (projectAliases) clientOptions.projectAliases = projectAliases;
     // SAFETY: the dev stand-in exposes only its reach type, while a real shell
