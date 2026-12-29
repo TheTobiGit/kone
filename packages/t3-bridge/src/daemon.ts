@@ -485,7 +485,12 @@ class KoneT3Backend {
     const descriptor = this.modelDescriptor(instanceId, model);
     const reasoning = this.reasoningDescriptor(asArray(asObject(descriptor?.capabilities).optionDescriptors));
     if (effort) options.push({ id: text(reasoning?.id, "effort"), value: effort });
+    const serviceDescriptor = asArray(asObject(descriptor?.capabilities).optionDescriptors).find(
+      (entry) => text(entry.type) === "select" && text(entry.id) === "serviceTier",
+    );
+    const standardServiceTier = asArray(asObject(serviceDescriptor).options).some((option) => text(option.id) === "default");
     if (serviceTier) options.push({ id: "serviceTier", value: serviceTier });
+    else if (standardServiceTier) options.push({ id: "serviceTier", value: "default" });
     if (contextWindow) options.push({ id: "contextWindow", value: contextWindow });
     return { instanceId, model, ...(options.length > 0 ? { options } : {}) };
   }
@@ -844,8 +849,9 @@ class KoneT3Backend {
     if (mode) selection.mode = mode;
     for (const option of asArray(thread.modelSelection?.options)) {
       if (typeof option.value !== "string") continue;
-      if (option.id === "effort" || option.id === "reasoningEffort") selection.effort = option.value;
-      if (option.id === "serviceTier" || option.id === "contextWindow") selection[option.id] = option.value;
+      if ((option.id === "effort" || option.id === "reasoningEffort") && option.value !== "default") selection.effort = option.value;
+      if (option.id === "serviceTier" && (option.value === "fast" || option.value === "priority")) selection.serviceTier = option.value;
+      if (option.id === "contextWindow") selection.contextWindow = option.value;
     }
     return Object.keys(selection).length > 0 ? selection : undefined;
   }
