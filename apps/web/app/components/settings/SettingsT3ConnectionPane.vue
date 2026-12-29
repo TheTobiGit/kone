@@ -20,15 +20,13 @@ async function submitPairing() {
   notice.value = "";
   if (!(await connection.pair(pairingInput.value))) return;
   pairingInput.value = "";
-  notice.value = "Paired. Reloading so the direct T3 transport uses this device session…";
-  window.setTimeout(() => window.location.reload(), 450);
+  notice.value = "Paired. The direct T3 transport will use this device session.";
 }
 
 async function forgetPairing() {
   notice.value = "";
   if (!(await connection.forget())) return;
-  notice.value = "This device pairing was forgotten. Reloading…";
-  window.setTimeout(() => window.location.reload(), 450);
+  notice.value = "This device pairing was forgotten. Future T3 connections will need a new pairing.";
 }
 </script>
 
