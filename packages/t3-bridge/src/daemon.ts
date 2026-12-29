@@ -54,9 +54,10 @@ const asArray = (value: unknown): Wire[] => (Array.isArray(value) ? value : []);
 const asObject = (value: unknown): Wire => (typeof value === "object" && value !== null ? value : {});
 
 // Mirrors the local conversation store's FTS input handling: quoted spans stay
-// phrases, every other Unicode alphanumeric run is an ANDed term, and input that
-// only carries punctuation or FTS-looking syntax cannot throw or become a query operator.
-const toFtsQuery = (rawQuery: string): string | null => {
+// phrases and every other indexed token becomes an ANDed term. SQLite itself
+// tokenizes the unquoted input so Unicode normalization and emoji/punctuation
+// handling exactly match the index instead of drifting behind a copied regex.
+const toFtsQuery = (db: Database, rawQuery: string): string | null => {
   const quoted = (token: string): string => `"${token.replace(/"/g, `""`)}"`;
   const clauses: string[] = [];
   const phrasePattern = /"([^"]*)"/g;
@@ -67,8 +68,11 @@ const toFtsQuery = (rawQuery: string): string | null => {
     const words = match[1] ?? "";
     if (words.trim().length > 0) phrases.push(words);
   }
-  const withoutPhrases = rawQuery.replace(/"[^"]*"/g, " ").normalize("NFKD").replace(/\p{M}+/gu, "");
-  const terms = withoutPhrases.match(/[\p{L}\p{N}]+/gu) ?? [];
+  const withoutPhrases = rawQuery.replace(/"[^"]*"/g, " ");
+  db.prepare("INSERT INTO query_fts_tokens (text) VALUES (?)").run(withoutPhrases);
+  const terms = new Set(
+    asArray(db.prepare("SELECT term FROM query_fts_vocab").all()).map((row) => text(row.term)).filter(Boolean),
+  );
   for (const phrase of phrases) clauses.push(quoted(phrase));
   for (const term of terms) clauses.push(quoted(term));
   return clauses.length > 0 ? clauses.join(" AND ") : null;
@@ -1146,13 +1150,15 @@ class KoneT3Backend {
   }
 
   private async searchConversations(query: string, options?: Wire): Promise<Wire[]> {
-    const ftsQuery = toFtsQuery(query);
-    if (!ftsQuery) return [];
     await this.ensureShell();
     const scoped = text(options?.threadId);
     const threadIds = [...this.shellThreads.keys()].filter((threadId) => !scoped || threadId === scoped);
     const db = new Database(":memory:");
     try {
+      db.exec("CREATE VIRTUAL TABLE query_fts_tokens USING fts5(text)");
+      db.exec("CREATE VIRTUAL TABLE query_fts_vocab USING fts5vocab(query_fts_tokens, row)");
+      const ftsQuery = toFtsQuery(db, query);
+      if (!ftsQuery) return [];
       db.exec(`CREATE VIRTUAL TABLE conversation_fts USING fts5(
         thread_id UNINDEXED,
         entry_kind UNINDEXED,
