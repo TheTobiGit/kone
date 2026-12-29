@@ -800,6 +800,35 @@ class KoneT3Backend {
     return asArray(projection?.runs).find((run) => LIVE_RUN_STATUSES.has(text(run.status)));
   }
 
+  private async stop(threadId: string): Promise<void> {
+    await this.dispatchSimple("thread.stop", {
+      threadId,
+      reason: "user",
+      stopDelegatedTasks: false,
+    });
+  }
+
+  private async stopChain(threadId: string): Promise<string[]> {
+    const family = await this.rpc.call("orchestration.getThreadFamily", { threadId });
+    const rows = asArray(family.threads);
+    const ids: string[] = [];
+    const pending = [threadId];
+    while (pending.length > 0) {
+      const current = pending.shift();
+      if (!current || ids.includes(current)) continue;
+      ids.push(current);
+      for (const row of rows) {
+        if (text(row.lineage?.parentThreadId) === current && text(row.lineage?.relationshipToParent) === "subagent") pending.push(text(row.id));
+      }
+    }
+    await this.dispatchSimple("thread.stop", {
+      threadId,
+      reason: "user",
+      stopDelegatedTasks: true,
+    });
+    return ids;
+  }
+
   private async interrupt(threadId: string): Promise<void> {
     const projection = await this.projection(threadId);
     const run = this.activeRun(projection) ?? asArray(projection?.runs).find((candidate) => text(candidate.status) === "queued");
@@ -1997,6 +2026,10 @@ class KoneT3Backend {
         return await this.sendTurn({ ...asObject(args[0]), dispatchMode: "steer" });
       case "agent.interrupt":
       case "agent.stop":
+        await this.stop(text(args[0]));
+        return null;
+      case "agent.stopChain":
+        return await this.stopChain(text(args[0]));
       case "agent.stopSession":
         await this.interrupt(text(args[0]));
         return null;

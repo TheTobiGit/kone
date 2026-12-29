@@ -630,6 +630,35 @@ export class T3DirectKoneBackend {
     }
   }
 
+  async stop(threadId: string): Promise<void> {
+    await this.dispatchSimple("thread.stop", {
+      threadId,
+      reason: "user",
+      stopDelegatedTasks: false,
+    });
+  }
+
+  async stopChain(threadId: string): Promise<string[]> {
+    const family = await this.rpc.call("orchestration.getThreadFamily", { threadId });
+    const rows = asArray(family.threads);
+    const ids: string[] = [];
+    const pending = [threadId];
+    while (pending.length > 0) {
+      const current = pending.shift();
+      if (!current || ids.includes(current)) continue;
+      ids.push(current);
+      for (const row of rows) {
+        if (text(row.lineage?.parentThreadId) === current && text(row.lineage?.relationshipToParent) === "subagent") pending.push(text(row.id));
+      }
+    }
+    await this.dispatchSimple("thread.stop", {
+      threadId,
+      reason: "user",
+      stopDelegatedTasks: true,
+    });
+    return ids;
+  }
+
   async interrupt(threadId: string): Promise<void> {
     const projection = await this.projection(threadId);
     const run = this.activeRun(projection) ?? asArray(projection?.runs).find((candidate) => text(candidate.status) === "queued");

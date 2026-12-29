@@ -318,6 +318,18 @@ export function createT3KoneAgentApiParts(
           () => call<TurnStartResult>("agent.steerTurn", [input]),
         )
       : (input: SendTurnInput) => call<TurnStartResult>("agent.steerTurn", [input]),
+    stop: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.stop(threadId),
+          () => call("agent.stop", [threadId]),
+        )
+      : (threadId) => call("agent.stop", [threadId]),
+    stopChain: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.stopChain(threadId),
+          () => call("agent.stopChain", [threadId]),
+        )
+      : (threadId) => call("agent.stopChain", [threadId]),
     interrupt: directBackend
       ? (threadId) => directOrDaemon(
           async () => {
@@ -326,14 +338,6 @@ export function createT3KoneAgentApiParts(
           () => call<void>("agent.interrupt", [threadId]),
         )
       : (threadId) => call("agent.interrupt", [threadId]),
-    stop: directBackend
-      ? (threadId) => directOrDaemon(
-          async () => {
-            await directBackend.interrupt(threadId);
-          },
-          () => call<void>("agent.stop", [threadId]),
-        )
-      : (threadId) => call("agent.stop", [threadId]),
     stopSession: directBackend
       ? (threadId) => directOrDaemon(
           async () => {
