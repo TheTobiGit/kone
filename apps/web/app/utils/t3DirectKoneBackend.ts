@@ -884,6 +884,16 @@ export class T3DirectKoneBackend {
       for (const message of asArray(projection.messages)) {
         if (text(message.id)) messages.set(text(message.id), message);
       }
+      // Seed queued-run tracking without replaying queued events: reopening an
+      // already-queued thread must still recognize later cancellation/promotion.
+      for (const run of asArray(projection.runs)) {
+        if (text(run.status) !== "queued" || !text(run.id)) continue;
+        this.runMap(threadId).set(text(run.id), "queued");
+        this.orderingMap(threadId).set(text(run.id), {
+          position: Number(run.queuePosition) || 0,
+          ordinal: Number(run.ordinal) || 0,
+        });
+      }
       this.emitPendingRuntimeRequests(threadId, projection);
       return;
     }
