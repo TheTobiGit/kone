@@ -916,8 +916,32 @@ class KoneT3Backend {
     return "tool";
   }
 
+  private emitPendingRuntimeRequests(threadId: string, projection: Wire): void {
+    const pending = new Set(
+      asArray(projection.runtimeRequests)
+        .filter((request) => text(request.status) === "pending")
+        .map((request) => text(request.id))
+        .filter(Boolean),
+    );
+    if (pending.size === 0) return;
+    const provider = this.providerForThread(asObject(projection.thread));
+    const source = asArray(projection.visibleTurnItems).length > 0
+      ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
+      : asArray(projection.turnItems);
+    for (const item of source) {
+      if (!pending.has(text(item.requestId))) continue;
+      if (text(item.type) !== "approval_request" && text(item.type) !== "user_input_request") continue;
+      this.handleTurnItem(threadId, item, provider);
+    }
+  }
+
   private handleThreadValue(threadId: string, value: Wire): void {
-    if (value?.kind === "snapshot") return;
+    if (value?.kind === "snapshot") {
+      const projection = asObject(value.projection);
+      this.upsertThread(asObject(projection.thread));
+      this.emitPendingRuntimeRequests(threadId, projection);
+      return;
+    }
     if (value?.kind !== "event") return;
     const event = asObject(value.event);
     const type = text(event.type);
