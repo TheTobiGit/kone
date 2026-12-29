@@ -218,6 +218,7 @@ class KoneT3Backend {
   private readonly settledRuns = new Set<string>();
   private readonly emittedApprovals = new Set<string>();
   private readonly emittedUserInputs = new Set<string>();
+  private readonly cancellingWorkspaces = new Set<string>();
 
   constructor(
     private readonly rpc: T3RpcClient,
@@ -609,6 +610,23 @@ class KoneT3Backend {
       turnId: text(run?.id, messageId),
       ...(queued ? { queued: true } : {}),
     };
+  }
+
+  private cancelWorkspaceWhenActive(threadId: string): void {
+    if (this.cancellingWorkspaces.has(threadId)) return;
+    this.cancellingWorkspaces.add(threadId);
+    void (async () => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        try {
+          const result = await this.rpc.call("worktreeSetup.cancel", { threadId });
+          if (result?.cancelled === true) return;
+        } catch {
+          // The upstream reconnect path owns connection failures; cancellation remains best-effort.
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    })().finally(() => this.cancellingWorkspaces.delete(threadId));
   }
 
   private activeRun(projection: Wire): Wire | undefined {
@@ -1183,7 +1201,7 @@ class KoneT3Backend {
         await this.interrupt(text(args[0]));
         return null;
       case "agent.cancelWorkspace":
-        await this.rpc.call("worktreeSetup.cancel", { threadId: text(args[0]) });
+        this.cancelWorkspaceWhenActive(text(args[0]));
         return null;
       case "agent.respond":
         await this.respond(text(args[0]), text(args[1]), text(args[2]));
