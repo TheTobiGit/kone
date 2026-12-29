@@ -1674,6 +1674,188 @@ export class T3KoneBackend {
     };
   }
 
+  private usageProviderName(provider: string): string {
+    return provider === "claude" ? "claudeAgent" : provider;
+  }
+
+  private usageRangeDays(range: string) {
+    const now = new Date();
+    const until = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+    const untilDay = until.toISOString().slice(0, 10);
+    if (range === "all") return { sinceDay: "1970-01-01", untilDay };
+    const days = range === "1d" ? 1 : range === "7d" ? 7 : 30;
+    const since = new Date(until);
+    since.setUTCDate(since.getUTCDate() - (days - 1));
+    return { sinceDay: since.toISOString().slice(0, 10), untilDay };
+  }
+
+  private nextUsageDay(day: string): string {
+    const date = new Date(`${day}T00:00:00.000Z`);
+    date.setUTCDate(date.getUTCDate() + 1);
+    return date.toISOString().slice(0, 10);
+  }
+
+  /** Canonical global usage report. Project attribution is deliberately not
+   * inferred here: bucket transcript paths do not encode canonical T3 project
+   * identity, so project-scoped accounting belongs in the server extension. */
+  async usageReport(input: Wire): Promise<Wire> {
+    const range = text(input?.range, "7d");
+    const { sinceDay, untilDay } = this.usageRangeDays(range);
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const summary = await this.rpc.call("server.getUsageSummary", {
+      sinceDay,
+      untilDay,
+      timeZone,
+      resolution: "day",
+      awaitRefresh: input?.forceRefresh === true,
+      provisional: input?.forceRefresh !== true,
+      maxStaleMs: input?.forceRefresh === true ? 0 : 60_000,
+    });
+    const offered = new Set(
+      asArray(input?.providers).map((provider) => text(provider)).filter(Boolean),
+    );
+    const includeProvider = (provider: string): boolean => offered.size === 0 || offered.has(provider);
+    const zeroTotals = () => ({
+      tokens: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      reasoningTokens: 0,
+      prompts: 0,
+      threads: 0,
+      costUsd: 0,
+    });
+    const filteredBuckets = asArray(summary.buckets).filter((bucket) =>
+      includeProvider(this.usageProviderName(text(bucket.provider))),
+    );
+    const firstBucketDay = filteredBuckets.map((bucket) => text(bucket.day)).filter(Boolean).sort()[0];
+    const denseStart = range === "all" ? firstBucketDay ?? untilDay : sinceDay;
+    const totals = zeroTotals();
+    const days = new Map<string, Wire>();
+    for (let day = denseStart; day <= untilDay; day = this.nextUsageDay(day)) {
+      days.set(day, {
+        date: day,
+        tokens: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        reasoningTokens: 0,
+        prompts: 0,
+        costUsd: 0,
+        byProvider: [],
+      });
+    }
+    const modelRows = new Map<string, Wire>();
+    const providerRows = new Map<string, Wire>();
+    const sessionPaths = new Set<string>();
+    let anonymousSessions = 0;
+    const addSlice = (map: Map<string, Wire>, key: string, label: string, provider: string, values: Wire) => {
+      const row = map.get(key) ?? {
+        key,
+        label,
+        provider,
+        tokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheCreationTokens: 0,
+        reasoningTokens: 0,
+        prompts: 0,
+        costUsd: 0,
+        unpricedRecords: 0,
+      };
+      row.tokens += values.tokens;
+      row.outputTokens += values.outputTokens;
+      row.cacheReadTokens += values.cacheReadTokens;
+      row.cacheCreationTokens += values.cacheCreationTokens;
+      row.reasoningTokens += values.reasoningTokens;
+      row.prompts += values.prompts;
+      row.costUsd += values.costUsd;
+      row.unpricedRecords += values.unpricedRecords;
+      map.set(key, row);
+    };
+    for (const bucket of filteredBuckets) {
+      const provider = this.usageProviderName(text(bucket.provider));
+      const tokenTotals = asObject(bucket.totals);
+      const inputTokens = (Number(tokenTotals.uncachedInputTokens) || 0)
+        + (Number(tokenTotals.cachedInputTokens) || 0)
+        + (Number(tokenTotals.cacheCreationTokens) || 0);
+      const outputTokens = Number(tokenTotals.outputTokens) || 0;
+      const values = {
+        tokens: inputTokens + outputTokens,
+        inputTokens,
+        outputTokens,
+        cacheReadTokens: Number(tokenTotals.cachedInputTokens) || 0,
+        cacheCreationTokens: Number(tokenTotals.cacheCreationTokens) || 0,
+        reasoningTokens: Number(tokenTotals.reasoningTokens) || 0,
+        prompts: Number(bucket.records) || 0,
+        costUsd: Number(bucket.costUsd) || 0,
+        unpricedRecords: Number(bucket.unpricedRecords) || 0,
+      };
+      totals.tokens += values.tokens;
+      totals.inputTokens += inputTokens;
+      totals.outputTokens += outputTokens;
+      totals.cacheReadTokens += values.cacheReadTokens;
+      totals.cacheCreationTokens += values.cacheCreationTokens;
+      totals.reasoningTokens += values.reasoningTokens;
+      totals.prompts += values.prompts;
+      totals.costUsd += values.costUsd;
+      const sourcePath = text(bucket.sourcePath);
+      if (sourcePath) sessionPaths.add(`${provider}:${sourcePath}`);
+      else anonymousSessions += Number(bucket.sessions) || 0;
+      const day = days.get(text(bucket.day));
+      if (day) {
+        day.tokens += values.tokens;
+        day.inputTokens += inputTokens;
+        day.outputTokens += outputTokens;
+        day.cacheReadTokens += values.cacheReadTokens;
+        day.cacheCreationTokens += values.cacheCreationTokens;
+        day.reasoningTokens += values.reasoningTokens;
+        day.prompts += values.prompts;
+        day.costUsd += values.costUsd;
+        let dayProvider = day.byProvider.find((row: Wire) => row.provider === provider);
+        if (!dayProvider) {
+          dayProvider = {
+            provider,
+            tokens: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            reasoningTokens: 0,
+            costUsd: 0,
+          };
+          day.byProvider.push(dayProvider);
+        }
+        dayProvider.tokens += values.tokens;
+        dayProvider.inputTokens += inputTokens;
+        dayProvider.outputTokens += outputTokens;
+        dayProvider.cacheReadTokens += values.cacheReadTokens;
+        dayProvider.cacheCreationTokens += values.cacheCreationTokens;
+        dayProvider.reasoningTokens += values.reasoningTokens;
+        dayProvider.costUsd += values.costUsd;
+      }
+      const model = text(bucket.model, "unknown");
+      addSlice(modelRows, `${provider}:${model}`, model, provider, values);
+      addSlice(providerRows, provider, provider, provider, values);
+    }
+    totals.threads = sessionPaths.size + anonymousSessions;
+    const byTokens = (left: Wire, right: Wire) => right.tokens - left.tokens;
+    for (const day of days.values()) day.byProvider.sort((left: Wire, right: Wire) => right.tokens - left.tokens);
+    return {
+      generatedAt: Date.now(),
+      range,
+      scope: "global",
+      projectPath: null,
+      totals,
+      days: [...days.values()],
+      models: [...modelRows.values()].sort(byTokens),
+      providers: [...providerRows.values()].sort(byTokens),
+      projects: [],
+    };
+  }
+
   async dispatchSimple(type: string, payload: Wire): Promise<Wire> {
     const command = () => ({
       type,

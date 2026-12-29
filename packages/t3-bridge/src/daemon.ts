@@ -511,6 +511,8 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.createHandoff(asObject(args[0]));
       case "agent.compactThread":
         return await this.compactThread(text(args[0]));
+      case "agent.usage.report":
+        return await this.usageReport(asObject(args[0]));
       case "agent.quota.detect":
         return await this.detectQuota(text(args[0]) as never);
       case "agent.quota.fetch":

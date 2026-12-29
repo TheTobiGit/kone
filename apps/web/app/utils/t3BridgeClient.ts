@@ -7,6 +7,8 @@ import type {
   KoneAgentHistoryApi,
   KoneAgentSkillsApi,
   KoneAgentQuotaApi,
+  KoneAgentUsageApi,
+  AgentUsageReport,
   QuotaCapableProvider,
   ModelDescriptor,
   ProviderKind,
@@ -34,6 +36,7 @@ export type T3BridgeClientOptions = {
 };
 
 type Wire = any;
+type UsageReportInput = Parameters<KoneAgentUsageApi["report"]>[0];
 type JsonResult = { ok: true; result: unknown } | { ok: false; error?: string };
 
 export type T3KoneAgentApiParts = {
@@ -45,6 +48,50 @@ export type T3KoneAgentApiParts = {
 
 /** Browser/dev client for the local T3 bridge daemon. The daemon is loopback-only;
  * production packaging still needs a stronger bootstrap/secret story. */
+function emptyUsageReport(input: UsageReportInput): AgentUsageReport {
+  const now = new Date();
+  const until = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  const count = input.range === "all" ? 1 : input.range === "1d" ? 1 : input.range === "7d" ? 7 : 30;
+  const days = [];
+  for (let index = count - 1; index >= 0; index -= 1) {
+    const day = new Date(until);
+    day.setUTCDate(day.getUTCDate() - index);
+    days.push({
+      date: day.toISOString().slice(0, 10),
+      tokens: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      reasoningTokens: 0,
+      prompts: 0,
+      costUsd: 0,
+      byProvider: [],
+    });
+  }
+  return {
+    generatedAt: Date.now(),
+    range: input.range,
+    scope: input.projectPath ? "project" : "global",
+    projectPath: input.projectPath ?? null,
+    totals: {
+      tokens: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadTokens: 0,
+      cacheCreationTokens: 0,
+      reasoningTokens: 0,
+      prompts: 0,
+      threads: 0,
+      costUsd: 0,
+    },
+    days,
+    models: [],
+    providers: [],
+    projects: [],
+  };
+}
+
 export function createT3KoneAgentApiParts(
   fallback: KoneAgentApi | undefined,
   options: T3BridgeClientOptions,
@@ -682,6 +729,26 @@ export function createT3KoneAgentApiParts(
       : (provider: QuotaCapableProvider, options?: { allowKeychain?: boolean; force?: boolean }) => call("agent.quota.fetch", [provider, options]),
   } as KoneAgentQuotaApi;
 
+  const fallbackUsageReport = fallback?.usage?.report?.bind(fallback.usage);
+  // SAFETY: the fallback owns project-scoped accounting until the server-side
+  // kone usage module exists; canonical T3 owns the global report overridden here.
+  const usage = {
+    ...fallback?.usage,
+    report: async (input: UsageReportInput) => {
+      if (input.projectPath) {
+        if (fallbackUsageReport) return await fallbackUsageReport(input);
+        return emptyUsageReport(input);
+      }
+      if (directBackend) {
+        return await directOrDaemon(
+          () => directBackend.usageReport(input),
+          () => call("agent.usage.report", [input]),
+        );
+      }
+      return await call("agent.usage.report", [input]);
+    },
+  } as KoneAgentUsageApi;
+
   // SAFETY: every method not overridden here is deliberately still served by
   // the existing bridge while the migration is feature-flagged.
   const api = {
@@ -690,6 +757,7 @@ export function createT3KoneAgentApiParts(
     history,
     skills,
     quota,
+    usage,
   } as KoneAgentApi;
   return { api, overrides, historyOverrides };
 }
