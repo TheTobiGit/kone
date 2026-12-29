@@ -28,11 +28,11 @@ export default defineNuxtPlugin({
     const clientOptions: T3BridgeClientOptions = {
       url: config.public.t3BridgeUrl || "http://127.0.0.1:4319",
       token: config.public.t3BridgeToken,
-      serverUrl: config.public.t3ServerUrl || undefined,
+      serverUrl: config.public.t3ServerUrl?.trim() || undefined,
       replayAsCodex: config.public.t3Replay === true,
     };
     const shell = window.koneDesktop;
-    const serverUrl = config.public.t3ServerUrl || undefined;
+    const serverUrl = config.public.t3ServerUrl?.trim() || undefined;
     const dpopSession = serverUrl ? createT3DpopSession({ httpBaseUrl: serverUrl }) : undefined;
     let brokerMint: (() => Promise<string>) | undefined;
     if (shell?.t3DirectConfigured && shell.mintT3WebSocketTicket) {
