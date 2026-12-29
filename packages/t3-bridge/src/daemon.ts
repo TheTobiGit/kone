@@ -1256,8 +1256,13 @@ export function startT3KoneBridge(options: BridgeOptions & { port: number; host:
 
 const env = process.env;
 const token = env.KONE_T3_TOKEN ?? env.T3CODE_DEV_AUTH_TOKEN;
+const bridgeToken = env.KONE_T3_BRIDGE_TOKEN;
 if (!token) {
   console.error("KONE_T3_TOKEN (or T3CODE_DEV_AUTH_TOKEN) is required");
+  process.exit(1);
+}
+if (!bridgeToken) {
+  console.error("KONE_T3_BRIDGE_TOKEN is required");
   process.exit(1);
 }
 let projectAliases: Record<string, string> | undefined;
@@ -1278,7 +1283,7 @@ if (env.KONE_T3_PROJECT_ALIASES) {
 startT3KoneBridge({
   t3HttpUrl: env.KONE_T3_URL ?? "http://127.0.0.1:13773",
   t3Token: token,
-  bridgeToken: env.KONE_T3_BRIDGE_TOKEN ?? "dev-kone-t3-bridge",
+  bridgeToken,
   replayAsCodex: env.KONE_T3_REPLAY === "1",
   ...(projectAliases ? { projectAliases } : {}),
   port: Number(env.KONE_T3_BRIDGE_PORT ?? 4319),

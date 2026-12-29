@@ -16,7 +16,7 @@ export default defineNuxtPlugin({
     // carries the full agent API; unmigrated methods are passed through when present.
     const agent = createT3KoneAgentApi(base?.agent as KoneAgentApi | undefined, {
       url: config.public.t3BridgeUrl || "http://127.0.0.1:4319",
-      token: config.public.t3BridgeToken || "dev-kone-t3-bridge",
+      token: config.public.t3BridgeToken,
     });
     const shell = window.koneDesktop;
     const noop = () => () => {};
