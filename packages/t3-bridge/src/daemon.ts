@@ -1085,6 +1085,15 @@ class KoneT3Backend {
     };
   }
 
+  private async renameThread(threadId: string, title: string): Promise<boolean> {
+    const trimmed = title.trim();
+    if (!trimmed) throw new Error("renameThread requires a non-empty title");
+    const projection = await this.projection(threadId);
+    if (text(projection.thread?.title) === trimmed) return false;
+    await this.dispatchSimple("thread.metadata.update", { threadId, title: trimmed });
+    return true;
+  }
+
   private async handIn(input: Wire): Promise<Wire> {
     const threadId = text(input.threadId);
     const target = asObject(input.target);
@@ -2190,6 +2199,8 @@ class KoneT3Backend {
         return null;
       case "agent.createSideChat":
         return await this.createSideChat(asObject(args[0]));
+      case "agent.renameThread":
+        return await this.renameThread(text(args[0]), text(args[1]));
       case "agent.handIn":
         return await this.handIn(asObject(args[0]));
       case "agent.rewindConversationOnly":

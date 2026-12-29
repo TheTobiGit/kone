@@ -915,6 +915,15 @@ export class T3DirectKoneBackend {
     };
   }
 
+  async renameThread(threadId: string, title: string): Promise<boolean> {
+    const trimmed = title.trim();
+    if (!trimmed) throw new Error("renameThread requires a non-empty title");
+    const projection = await this.projection(threadId);
+    if (text(projection.thread?.title) === trimmed) return false;
+    await this.dispatchSimple("thread.metadata.update", { threadId, title: trimmed });
+    return true;
+  }
+
   async handIn(input: Wire): Promise<Wire> {
     const threadId = text(input.threadId);
     const target = asObject(input.target);
