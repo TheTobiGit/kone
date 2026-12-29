@@ -92,10 +92,6 @@ class T3RpcClient {
       });
       this.socket = socket;
       const settleOpen = () => {
-        socket.off("error", settleError);
-        socket.on("error", (error) => {
-          console.error("[kone-t3] upstream websocket error:", error.message);
-        });
         resolve();
       };
       const settleError = (error: Error) => {
@@ -103,9 +99,10 @@ class T3RpcClient {
         reject(error);
       };
       socket.once("open", settleOpen);
-      socket.once("error", settleError);
+      socket.on("error", settleError);
       socket.on("message", (data) => this.handleMessage(data.toString()));
       socket.on("close", () => {
+        socket.off("error", settleError);
         const error = new Error("T3 websocket closed");
         for (const entry of this.pending.values()) entry.reject(error);
         this.pending.clear();
