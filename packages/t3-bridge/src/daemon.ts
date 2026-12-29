@@ -1087,6 +1087,20 @@ class KoneT3Backend {
     return blocks;
   }
 
+  private searchNeedles(query: string): string[] {
+    const phrases: string[] = [];
+    const phrasePattern = /"([^"]*)"/g;
+    for (;;) {
+      const match = phrasePattern.exec(query);
+      if (!match) break;
+      const phrase = text(match[1]).trim();
+      if (phrase) phrases.push(phrase);
+    }
+    const withoutPhrases = query.replace(/"[^"]*"/g, " ");
+    const terms = withoutPhrases.match(/[\p{L}\p{N}]+/gu) ?? [];
+    return [...new Set([...phrases, ...terms].map((term) => term.toLowerCase()).filter(Boolean))];
+  }
+
   private searchMatch(source: string, terms: string[]): { snippet: string; rank: number } | null {
     const lower = source.toLowerCase();
     let first = -1;
@@ -1144,7 +1158,7 @@ class KoneT3Backend {
   }
 
   private async searchConversations(query: string, options?: Wire): Promise<Wire[]> {
-    const terms = [...new Set(query.toLowerCase().split(/\s+/).map((term) => term.trim()).filter(Boolean))];
+    const terms = this.searchNeedles(query);
     if (terms.length === 0) return [];
     await this.ensureShell();
     const scoped = text(options?.threadId);
