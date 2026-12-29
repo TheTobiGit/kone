@@ -1646,6 +1646,42 @@ export class T3DirectKoneBackend {
     );
   }
 
+  async turnCheckpoints(threadId: string): Promise<Wire[]> {
+    const projection = await this.projection(threadId);
+    const checkpoints = asArray(projection.checkpoints);
+    const byId = new Map(checkpoints.map((checkpoint) => [text(checkpoint.id), checkpoint]));
+    return asArray(projection.runs)
+      .sort((left, right) => (Number(left.ordinal) || 0) - (Number(right.ordinal) || 0))
+      .flatMap((run) => {
+        const captured = byId.get(text(run.checkpointId));
+        const preTurn = byId.get(text(captured?.parentCheckpointId));
+        if (!preTurn || text(preTurn.status) !== "ready") return [];
+        return [{
+          threadId,
+          turnId: text(run.id),
+          checkpointId: text(preTurn.id),
+          ref: text(preTurn.ref),
+          createdAt: isoMs(preTurn.capturedAt),
+        }];
+      });
+  }
+
+  async previewTurnCheckpoint(_threadId: string, _turnId: string): Promise<Wire> {
+    return {
+      ok: false,
+      reason: "failed",
+      detail: "Files-only checkpoint restore is not available through canonical T3 checkpoints yet.",
+    };
+  }
+
+  async revertTurnCheckpoint(_threadId: string, _turnId: string, _force?: boolean): Promise<Wire> {
+    return {
+      ok: false,
+      reason: "failed",
+      detail: "Files-only checkpoint restore is not available through canonical T3 checkpoints yet.",
+    };
+  }
+
   async spawnChildren(threadId: string): Promise<Wire[]> {
     const rows: Wire[] = [];
     for (const shell of await this.subagentShells(threadId)) {

@@ -503,6 +503,24 @@ export function createT3KoneAgentApiParts(
           () => call("agent.sendQueuedTurnNow", [threadId, queueId]),
         )
       : (threadId, queueId) => call("agent.sendQueuedTurnNow", [threadId, queueId]),
+    turnCheckpoints: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.turnCheckpoints(threadId),
+          () => call("agent.turnCheckpoints", [threadId]),
+        )
+      : (threadId) => call("agent.turnCheckpoints", [threadId]),
+    previewTurnCheckpoint: directBackend
+      ? (threadId, turnId) => directOrDaemon(
+          () => directBackend.previewTurnCheckpoint(threadId, turnId),
+          () => call("agent.previewTurnCheckpoint", [threadId, turnId]),
+        )
+      : (threadId, turnId) => call("agent.previewTurnCheckpoint", [threadId, turnId]),
+    revertTurnCheckpoint: directBackend
+      ? (threadId, turnId, force) => directOrDaemon(
+          () => directBackend.revertTurnCheckpoint(threadId, turnId, force),
+          () => call("agent.revertTurnCheckpoint", [threadId, turnId, force]),
+        )
+      : (threadId, turnId, force) => call("agent.revertTurnCheckpoint", [threadId, turnId, force]),
     spawnChildren: directBackend
       ? (threadId) => directOrDaemon(
           () => directBackend.spawnChildren(threadId),
