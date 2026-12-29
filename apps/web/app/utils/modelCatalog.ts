@@ -497,7 +497,7 @@ export function buildModelCatalog(models: ModelDescriptor[], provider?: Provider
     const fastTier = fastEntry ? { id: fastEntry.id, label: fastEntry.label } : undefined;
     // The provider's catalog default tier (Codex `defaultServiceTier`) pre-sets
     // the toggle — a model whose default is "fast" opens with fast mode on.
-    const fastDefault = fastTier !== undefined && defaultServiceTier?.toLowerCase() === "fast";
+    const fastDefault = fastTier !== undefined && defaultServiceTier?.toLowerCase() === fastTier.id.toLowerCase();
     const option: ModelOption = {
       key: core,
       label,
