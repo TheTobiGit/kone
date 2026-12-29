@@ -118,13 +118,28 @@ configureLinuxShell();
 // Dev (localhost:3001) intentionally gets no CSP — Vite HMR needs
 // unsafe-eval/inline, and the dev warning is silenced via
 // ELECTRON_DISABLE_SECURITY_WARNINGS in scripts/dev.ts instead.
+const t3ServerCspSources = () => {
+  const configured = process.env.KONE_T3_SERVER_URL?.trim();
+  if (!configured) return { connect: [], img: [] };
+  try {
+    const url = new URL(configured);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return { connect: [], img: [] };
+    const socket = new URL(url);
+    socket.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    return { connect: [url.origin, socket.origin], img: [url.origin] };
+  } catch {
+    return { connect: [], img: [] };
+  }
+};
+const t3CspSources = t3ServerCspSources();
+
 const PROD_CSP = [
   "default-src 'self' app:",
   "script-src 'self' app: 'unsafe-inline'",
   "style-src 'self' app: 'unsafe-inline' https:",
-  "img-src 'self' app: attachment: local-image: data: blob: https:",
+  `img-src 'self' app: attachment: local-image: data: blob: https:${t3CspSources.img.map((source) => ` ${source}`).join("")}`,
   "font-src 'self' app: data: https:",
-  "connect-src 'self' app: attachment: https:",
+  `connect-src 'self' app: attachment: https:${t3CspSources.connect.map((source) => ` ${source}`).join("")}`,
   "media-src 'self' app: attachment: data: blob:",
   "worker-src 'self' blob:",
   "object-src 'none'",
