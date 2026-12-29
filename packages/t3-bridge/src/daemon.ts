@@ -477,6 +477,24 @@ class KoneT3Backend {
     return { instanceId, model, ...(options.length > 0 ? { options } : {}) };
   }
 
+  private forkModelSelection(sourceThread: Wire, session: SessionRecord, input: Wire): Wire {
+    const provider = (input.provider as ProviderKind | undefined) ?? session.provider;
+    const base = this.modelSelection(session, input);
+    if (provider !== this.providerForThread(sourceThread)) return base;
+    const sourceOptions = asArray(sourceThread.modelSelection?.options).filter(
+      (option) => text(option.id) && (typeof option.value === "string" || typeof option.value === "boolean"),
+    );
+    const explicitEffort = text(input.effort);
+    const merged = sourceOptions.filter((option) =>
+      !explicitEffort || (text(option.id) !== "effort" && text(option.id) !== "reasoningEffort"));
+    if (explicitEffort) {
+      const inheritedEffort = sourceOptions.find((option) => text(option.id) === "effort" || text(option.id) === "reasoningEffort");
+      const generatedEffort = asArray(base.options).find((option) => text(option.id) === "effort" || text(option.id) === "reasoningEffort");
+      merged.push({ id: text(inheritedEffort?.id ?? generatedEffort?.id, "effort"), value: explicitEffort });
+    }
+    return { ...base, ...(merged.length > 0 ? { options: merged } : {}) };
+  }
+
   private defaultModel(instanceId: string): string {
     const provider = asArray(this.configCache?.value?.providers).find((entry) => entry.instanceId === instanceId);
     const models = asArray(provider?.models);
@@ -895,8 +913,8 @@ class KoneT3Backend {
       title,
       sideChat: true,
     });
-    const selection = this.modelSelection(session, { provider, model, effort: text(target.effort) });
-    await this.rpc.call("orchestration.dispatchCommand", {
+    const selection = this.forkModelSelection(sourceThread, session, { provider, model, effort: text(target.effort) });
+    if (provider !== sourceProvider || text(target.model) || text(target.effort)) await this.rpc.call("orchestration.dispatchCommand", {
       type: "thread.model-selection.set",
       commandId: randomUUID(),
       threadId,
@@ -979,8 +997,8 @@ class KoneT3Backend {
       sourcePoint,
       title: text(input.title) || text(sourceThread.title) || "Conversation",
     });
-    const selection = this.modelSelection(session, { provider, model, effort: text(target.effort) });
-    await this.rpc.call("orchestration.dispatchCommand", {
+    const selection = this.forkModelSelection(sourceThread, session, { provider, model, effort: text(target.effort) });
+    if (provider !== sourceProvider || text(target.model) || text(target.effort)) await this.rpc.call("orchestration.dispatchCommand", {
       type: "thread.model-selection.set",
       commandId: randomUUID(),
       threadId,
