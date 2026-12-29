@@ -1107,7 +1107,7 @@ export class T3DirectKoneBackend {
     });
   }
 
-  async forkThreadAtBlock(input: Wire): Promise<Wire> {
+  async forkThreadAtBlock(input: Wire, continuationSettings?: Wire): Promise<Wire> {
     const threadId = text(input.threadId);
     const sourceThreadId = text(input.sourceThreadId);
     const blockId = text(input.blockId);
@@ -1125,6 +1125,11 @@ export class T3DirectKoneBackend {
     const source = asObject(await this.rpc.call("orchestration.getThreadProjection", projectionInput(sourceThreadId)));
     const sourceThread = asObject(source.thread);
     if (!text(sourceThread.id)) throw new Error(`Unknown thread ${sourceThreadId}`);
+    const settings = continuationSettings ?? {
+      modelSelection: sourceThread.modelSelection,
+      runtimeMode: sourceThread.runtimeMode,
+      interactionMode: sourceThread.interactionMode,
+    };
     const sourceMessages = asArray(source.messages);
     let sourceMessage = sourceMessages.find((message) => text(message.id) === blockId && text(message.role) === "user");
     if (!sourceMessage) {
@@ -1135,7 +1140,7 @@ export class T3DirectKoneBackend {
       });
       const inheritedSource = text(inherited?.sourceThreadId);
       if (inheritedSource && inheritedSource !== sourceThreadId) {
-        return await this.forkThreadAtBlock({ ...input, sourceThreadId: inheritedSource });
+        return await this.forkThreadAtBlock({ ...input, sourceThreadId: inheritedSource }, settings);
       }
       throw new Error(`Unknown user block ${blockId}`);
     }
@@ -1179,9 +1184,9 @@ export class T3DirectKoneBackend {
           projectId: text(sourceThread.projectId),
           title: text(sourceThread.title) || editedText.split(/\s+/).slice(0, 8).join(" ").slice(0, 80) || "Edited thread",
           generateTitle: true,
-          modelSelection: sourceThread.modelSelection,
-          runtimeMode: text(sourceThread.runtimeMode, "full-access"),
-          interactionMode: text(sourceThread.interactionMode, "default"),
+          modelSelection: settings.modelSelection ?? sourceThread.modelSelection,
+          runtimeMode: text(settings.runtimeMode, text(sourceThread.runtimeMode, "full-access")),
+          interactionMode: text(settings.interactionMode, text(sourceThread.interactionMode, "default")),
           workspaceStrategy: /^(?:[a-zA-Z]:[\\/]|\\\\|[/])/.test(worktreePath)
             ? { type: "existing_worktree", worktreePath, ...(branch ? { branch } : {}) }
             : { type: "root", ...(branch ? { branch } : {}) },
@@ -1195,6 +1200,18 @@ export class T3DirectKoneBackend {
     }
 
     if (!existed) this.editForkSources.set(threadId, sourceThreadId);
+    const targetBeforeSettings = asObject(asObject(await this.rpc.call("orchestration.getThreadProjection", projectionInput(threadId))).thread);
+    if (
+      settings.modelSelection
+      && JSON.stringify(targetBeforeSettings.modelSelection) !== JSON.stringify(settings.modelSelection)
+    ) {
+      await this.rpc.call("orchestration.dispatchCommand", {
+        type: "provider.switch",
+        commandId: uuid(),
+        threadId,
+        modelSelection: settings.modelSelection,
+      });
+    }
     const targetAfter = asObject(await this.rpc.call("orchestration.getThreadProjection", projectionInput(threadId)));
     if (!asArray(targetAfter.messages).some((message) => text(message.id) === editedMessageId)) {
       await this.rpc.call("orchestration.dispatchCommand", {
