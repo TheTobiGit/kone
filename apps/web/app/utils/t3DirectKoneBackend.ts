@@ -913,6 +913,33 @@ export class T3DirectKoneBackend {
     };
   }
 
+  async rewindConversationOnly(input: Wire): Promise<Wire> {
+    const threadId = text(input.threadId);
+    const sourceThreadId = text(input.sourceThreadId);
+    const turnId = text(input.turnId);
+    if (!text(input.requestId) || !threadId || !sourceThreadId || !turnId) {
+      throw new Error("rewind-conversation-only requires requestId, threadId, sourceThreadId and turnId");
+    }
+    const source = await this.maybeProjection(sourceThreadId);
+    if (!source) throw new Error(`Fork source thread not found: ${sourceThreadId}`);
+    if (await this.maybeProjection(threadId)) {
+      return { requestId: text(input.requestId), threadId, sourceThreadId, status: "exists" };
+    }
+    const run = asArray(source.runs).find((candidate) => text(candidate.id) === turnId);
+    if (!run) throw new Error(`That turn is not part of this conversation: ${turnId}`);
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "thread.fork",
+      commandId: text(input.requestId),
+      createdBy: "user",
+      creationSource: "web",
+      sourceThreadId,
+      targetThreadId: threadId,
+      sourcePoint: { type: "run", runId: turnId },
+      title: text(input.title) || text(asObject(source.thread).title) || "Conversation",
+    });
+    return { requestId: text(input.requestId), threadId, sourceThreadId, status: "created" };
+  }
+
   async continuationsFromSource(sourceThreadId: string): Promise<Wire[]> {
     return this.rpc.call("orchestration.getThreadFamily", { threadId: sourceThreadId }).then((family) =>
       asArray(family.threads)

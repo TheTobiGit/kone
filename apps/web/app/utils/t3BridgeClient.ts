@@ -370,6 +370,12 @@ export function createT3KoneAgentApiParts(
           () => call("agent.createHandoff", [input]),
         )
       : (input) => call("agent.createHandoff", [input]),
+    rewindConversationOnly: directBackend
+      ? (input) => directOrDaemon(
+          () => directBackend.rewindConversationOnly(input),
+          () => call("agent.rewindConversationOnly", [input]),
+        )
+      : (input) => call("agent.rewindConversationOnly", [input]),
     createSideChat: directBackend
       ? (input) => directOrDaemon(
           () => directBackend.createSideChat(input),
