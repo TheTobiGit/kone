@@ -5,6 +5,9 @@ import type {
   CompactThreadResult,
   KoneAgentApi,
   KoneAgentHistoryApi,
+  KoneAgentSkillsApi,
+  KoneAgentQuotaApi,
+  QuotaCapableProvider,
   ModelDescriptor,
   ProviderKind,
   ProviderStatus,
@@ -30,6 +33,7 @@ export type T3BridgeClientOptions = {
   projectAliases?: Record<string, string>;
 };
 
+type Wire = any;
 type JsonResult = { ok: true; result: unknown } | { ok: false; error?: string };
 
 export type T3KoneAgentApiParts = {
@@ -112,6 +116,7 @@ export function createT3KoneAgentApiParts(
     if (!force && directConfigCache && Date.now() - directConfigCache.at < 5_000) return directConfigCache.value;
     const value = await direct.call("server.getConfig", {});
     directConfigCache = { at: Date.now(), value };
+    ensureProviderConfigStream();
     return value;
   };
   const directSurface = async (force = false) => {
@@ -123,6 +128,78 @@ export function createT3KoneAgentApiParts(
       // SAFETY: same shared converter contract as the status rows above.
       models: surface.models as Partial<Record<ProviderKind, ModelDescriptor[]>>,
     };
+  };
+
+  const providerListeners = new Set<(statuses: ProviderStatus[]) => void>();
+  const modelListeners = new Set<(provider: ProviderKind, models: ModelDescriptor[]) => void>();
+  let providerConfigStream: Promise<number> | undefined;
+  let lastProviderFingerprint = "";
+  const lastModelFingerprints = new Map<string, string>();
+  const stable = (value: Wire): string => JSON.stringify(value);
+  const emitCanonicalProviderSurface = (config: Wire): void => {
+    const surface = t3ProviderSurface(config, options.replayAsCodex === true);
+    // SAFETY: t3ProviderSurface is the shared canonical converter used for
+    // exactly this kone status contract by both transports.
+    const statuses = surface.statuses as ProviderStatus[];
+    const providerFingerprint = stable(statuses);
+    if (providerFingerprint !== lastProviderFingerprint) {
+      lastProviderFingerprint = providerFingerprint;
+      for (const listener of providerListeners) listener(statuses);
+    }
+    for (const [provider, models] of Object.entries(surface.models)) {
+      // SAFETY: t3ProviderSurface emits kone model descriptors for picker rows.
+      const rows = models as ModelDescriptor[];
+      const fingerprint = stable(rows);
+      if (lastModelFingerprints.get(provider) === fingerprint) continue;
+      lastModelFingerprints.set(provider, fingerprint);
+      // SAFETY: surface.models is keyed by the same kone provider union used
+      // by the picker listener contract.
+      const koneProvider = provider as ProviderKind;
+      for (const listener of modelListeners) listener(koneProvider, rows);
+    }
+  };
+  const ensureProviderConfigStream = (): void => {
+    if (!direct || providerConfigStream) return;
+    providerConfigStream = (async () => {
+      if (!(await useDirect())) throw new Error("T3 direct transport is not active");
+      return await direct.subscribe(
+        "subscribeServerConfig",
+        {
+          omitKeybindings: true,
+          workspaceSnapshotsOnDemand: true,
+          providerCatalogsOnDemand: true,
+          usageLimitsCommand: true,
+        },
+        (values: Wire[]) => {
+          for (const value of values) {
+            // SAFETY: the canonical config stream is a versioned wire boundary;
+            // the fields consumed here are validated by shape before use.
+            const event = value as { type?: string; config?: Wire; payload?: { providers?: unknown[] } };
+            if ((event.type === "snapshot" || event.type === "compactSnapshot") && event.config) {
+              directConfigCache = { at: Date.now(), value: event.config };
+              emitCanonicalProviderSurface(event.config);
+            } else if (event.type === "providerStatuses" && Array.isArray(event.payload?.providers)) {
+              const config = { ...directConfigCache?.value, providers: event.payload.providers };
+              directConfigCache = { at: Date.now(), value: config };
+              emitCanonicalProviderSurface(config);
+            }
+          }
+        },
+      );
+    })();
+    providerConfigStream.catch(() => {
+      providerConfigStream = undefined;
+    });
+  };
+  const onCanonicalProvidersChanged = (cb: (statuses: ProviderStatus[]) => void): (() => void) => {
+    providerListeners.add(cb);
+    ensureProviderConfigStream();
+    return () => providerListeners.delete(cb);
+  };
+  const onCanonicalModelsChanged = (cb: (provider: ProviderKind, models: ModelDescriptor[]) => void): (() => void) => {
+    modelListeners.add(cb);
+    ensureProviderConfigStream();
+    return () => modelListeners.delete(cb);
   };
 
   const historyOverrides: Partial<KoneAgentHistoryApi> = {
@@ -304,8 +381,8 @@ export function createT3KoneAgentApiParts(
           () => call("agent.models", [provider]),
         )
       : (provider: ProviderKind) => call("agent.models", [provider]),
-    onProvidersChanged: () => () => {},
-    onModelsChanged: () => () => {},
+    onProvidersChanged: direct ? onCanonicalProvidersChanged : () => () => {},
+    onModelsChanged: direct ? onCanonicalModelsChanged : () => () => {},
     startSession: directBackend
       ? (input: SessionStartInput) => directOrDaemon(
           () => directBackend.startSession(input),
@@ -575,6 +652,35 @@ export function createT3KoneAgentApiParts(
     ...fallback?.history,
     ...historyOverrides,
   } as KoneAgentHistoryApi;
+  // SAFETY: the fallback owns the unmigrated skill-management methods; this
+  // object replaces only listInvokable with the canonical server catalog.
+  const skills = {
+    ...fallback?.skills,
+    listInvokable: directBackend
+      ? (provider: ProviderKind, cwd: string | null) => directOrDaemon(
+          () => directBackend.listInvokableSkills(provider, cwd),
+          () => call("agent.skills.listInvokable", [provider, cwd]),
+        )
+      : (provider: ProviderKind, cwd: string | null) => call("agent.skills.listInvokable", [provider, cwd]),
+  } as KoneAgentSkillsApi;
+
+  // SAFETY: the fallback owns no canonical quota implementation; these two
+  // methods map T3's server-side usage-limit probe while preserving kone's UI contract.
+  const quota = {
+    ...fallback?.quota,
+    detect: directBackend
+      ? (provider: QuotaCapableProvider) => directOrDaemon(
+          () => directBackend.detectQuota(provider),
+          () => call("agent.quota.detect", [provider]),
+        )
+      : (provider: QuotaCapableProvider) => call("agent.quota.detect", [provider]),
+    fetch: directBackend
+      ? (provider: QuotaCapableProvider, options?: { allowKeychain?: boolean; force?: boolean }) => directOrDaemon(
+          () => directBackend.fetchQuota(provider, options),
+          () => call("agent.quota.fetch", [provider, options]),
+        )
+      : (provider: QuotaCapableProvider, options?: { allowKeychain?: boolean; force?: boolean }) => call("agent.quota.fetch", [provider, options]),
+  } as KoneAgentQuotaApi;
 
   // SAFETY: every method not overridden here is deliberately still served by
   // the existing bridge while the migration is feature-flagged.
@@ -582,6 +688,8 @@ export function createT3KoneAgentApiParts(
     ...base,
     ...overrides,
     history,
+    skills,
+    quota,
   } as KoneAgentApi;
   return { api, overrides, historyOverrides };
 }

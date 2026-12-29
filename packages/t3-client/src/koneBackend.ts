@@ -1587,6 +1587,93 @@ export class T3KoneBackend {
     };
   }
 
+  async listInvokableSkills(provider: ProviderKind, cwd: string | null): Promise<Wire[]> {
+    const instanceId = this.instanceForProvider(provider);
+    const t3Cwd = cwd ? this.t3ProjectPath(cwd) : "";
+    const config = t3Cwd
+      ? await this.rpc.call("server.refreshProviders", {
+          instanceId,
+          cwd: t3Cwd,
+          workspaceSnapshotsOnDemand: true,
+          providerCatalogsOnDemand: true,
+          machineCatalog: true,
+        })
+      : await this.config();
+    const row = asArray(config.providers).find((candidate) => text(candidate.instanceId) === instanceId);
+    if (!row) return [];
+    const snapshots = asArray(row.workspaceSnapshots);
+    const snapshot = t3Cwd
+      ? snapshots.find((candidate) => text(candidate.cwd) === t3Cwd || text(candidate.fallbackCwd) === t3Cwd) ?? snapshots[0]
+      : undefined;
+    const origin = provider === "claudeAgent" ? "claude" : provider;
+    return asArray(snapshot?.skills ?? row.skills)
+      .filter((skill) => skill.enabled !== false && skill.userInvocable !== false)
+      .map((skill) => ({
+        name: text(skill.name),
+        path: text(skill.path),
+        description: text(skill.description) || null,
+        shortDescription: text(skill.shortDescription) || null,
+        scope: ["project", "plugin", "system"].includes(text(skill.scope)) ? text(skill.scope) : "user",
+        origin,
+      }))
+      .filter((skill) => skill.name && skill.path);
+  }
+
+  async detectQuota(inputProvider: string): Promise<boolean> {
+    const provider = (inputProvider === "claude" ? "claudeAgent" : inputProvider) as ProviderKind;
+    const instanceId = this.instanceForProvider(provider);
+    const row = asArray((await this.config()).providers).find((candidate) => text(candidate.instanceId) === instanceId);
+    const limits = asObject(row?.usageLimits);
+    return Boolean(row?.installed) && (Object.keys(limits).length > 0 || text(asObject(row?.auth).status) === "authenticated");
+  }
+
+  async fetchQuota(inputProvider: string, options?: Wire): Promise<Wire> {
+    const provider = (inputProvider === "claude" ? "claudeAgent" : inputProvider) as ProviderKind;
+    const instanceId = this.instanceForProvider(provider);
+    const config = options?.force === true
+      ? await this.rpc.call("server.refreshProviders", { instanceId, fresh: true, limitsOnly: true, usageLimitsCommand: true })
+      : await this.config();
+    const row = asArray(config.providers).find((candidate) => text(candidate.instanceId) === instanceId);
+    const limits = asObject(row?.usageLimits);
+    const windows = asArray(limits.windows).map((window) => {
+      const percent = Number(window.usedPercent);
+      return {
+        id: text(window.id),
+        label: text(window.label, text(window.id)),
+        used: { number: Number.isFinite(percent) ? percent : null, kind: "percent" },
+        limit: null,
+        percent: Number.isFinite(percent) ? Math.max(0, Math.min(1, percent / 100)) : null,
+        state: "unknown",
+        resetsAt: text(window.resetsAt) ? isoMs(window.resetsAt) : null,
+      };
+    });
+    const unavailable = asObject(limits.unavailable);
+    const connection = !row || Object.keys(limits).length === 0
+      ? "disconnected"
+      : limits.needsUsageAccess === true
+        ? "disconnected"
+        : text(unavailable.reason) === "unsupported"
+          ? "terminalFailure"
+          : text(unavailable.reason) === "probeFailed"
+            ? "transientFailure"
+            : "connected";
+    const message = limits.needsUsageAccess === true
+      ? "T3 has not been allowed to read this provider's usage yet."
+      : text(unavailable.message) || undefined;
+    return {
+      provider: inputProvider,
+      connection,
+      primary: windows[0] ?? null,
+      windows,
+      spend: [],
+      trend: [],
+      planLabel: null,
+      excludedModels: [],
+      fetchedAt: isoMs(limits.checkedAt, Date.now()),
+      ...(message ? { message } : {}),
+    };
+  }
+
   async dispatchSimple(type: string, payload: Wire): Promise<Wire> {
     const command = () => ({
       type,
