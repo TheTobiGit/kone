@@ -344,8 +344,11 @@ const focusedDock = computed(() =>
   focusedId.value ? (columnDocks.value[focusedId.value] ?? null) : null,
 );
 // Open, the card is what is being typed into, so the corner docks leave their
-// corner for a rail above it.
-const composerOpen = computed(() => focusedDock.value?.open ?? false);
+// corner for a rail above it. A pending ask takes the composer's place in that
+// same bottom-centre spot, so the docks use the narrow rail then too.
+const composerOpen = computed(() =>
+  Boolean(focusedDock.value?.open || focusedPendingApproval.value || focusedPendingUserInput.value),
+);
 const composerHeight = computed(() => focusedDock.value?.height ?? 0);
 const threadDock = ref<InstanceType<typeof ThreadDockStack> | null>(null);
 const cornerDock = computed(() => composerOpen.value ? null : threadDock.value);
