@@ -122,13 +122,18 @@ export class T3DirectKoneBackend {
   private async ensureShell(): Promise<void> {
     if (!this.shellStarted) {
       this.shellStarted = true;
-      await this.rpc.subscribe(
-        "orchestration.subscribeShell",
-        { eventLogId: "unknown", requestCompletionMarker: true },
-        (values) => {
-          for (const value of values) this.handleShellValue(value);
-        },
-      );
+      try {
+        await this.rpc.subscribe(
+          "orchestration.subscribeShell",
+          { eventLogId: "unknown", requestCompletionMarker: true },
+          (values) => {
+            for (const value of values) this.handleShellValue(value);
+          },
+        );
+      } catch (error) {
+        this.shellStarted = false;
+        throw error;
+      }
     }
     await this.shellReady;
   }
