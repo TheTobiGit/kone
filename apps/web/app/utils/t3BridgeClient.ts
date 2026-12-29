@@ -16,7 +16,7 @@ import type {
   UserInputAnswerAttachments,
 } from "~/types/desktop";
 import { createT3DirectRpcClient, type T3DirectTicketMint } from "~/utils/t3DirectRpcClient";
-import { T3DirectKoneBackend } from "@kone/t3-client/koneBackend";
+import { T3KoneBackend } from "@kone/t3-client/koneBackend";
 
 export type T3BridgeClientOptions = {
   url: string;
@@ -97,7 +97,7 @@ export function createT3KoneAgentApiParts(
     projectAliases: options.projectAliases,
     authorizedFetch: options.authorizedFetch,
   };
-  const directBackend = direct ? new T3DirectKoneBackend(direct, directBackendOptions) : undefined;
+  const directBackend = direct ? new T3KoneBackend(direct, directBackendOptions) : undefined;
   const useDirect = async (): Promise<boolean> => {
     if (!direct || !directBackend) return false;
     if (!options.directActive) return true;

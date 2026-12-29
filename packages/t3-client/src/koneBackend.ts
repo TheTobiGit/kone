@@ -38,10 +38,11 @@ export type T3KoneBackendRpc = {
   subscribe: (tag: string, payload: Wire, onValues: (values: Wire[]) => void) => Promise<number | string>;
 };
 
-export type T3DirectKoneBackendOptions = {
+export type T3KoneBackendOptions = {
   replayAsCodex: boolean;
   projectAliases?: Record<string, string>;
   authorizedFetch?: (path: string) => Promise<Response>;
+  httpBaseUrl?: string;
 };
 
 const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
@@ -69,13 +70,12 @@ function base64Bytes(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-/** Narrow canonical-control-plane backend used by the T3-native browser shell.
- * It owns T3 project/thread identity directly; the temporary daemon remains only
- * for methods this class has not migrated yet. */
-export class T3DirectKoneBackend {
+/** Shared canonical-control-plane backend used by the T3-native shell and the
+ * temporary compatibility daemon. It owns T3 project/thread identity directly. */
+export class T3KoneBackend {
   private readonly projects = new Map<string, Wire>();
   private readonly projectsByRoot = new Map<string, Wire>();
-  private readonly shellThreads = new Map<string, Wire>();
+  protected readonly shellThreads = new Map<string, Wire>();
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly handInRecords = new Map<string, Wire[]>();
   private readonly editForkSources = new Map<string, string>();
@@ -107,8 +107,8 @@ export class T3DirectKoneBackend {
   private configCache: { at: number; value: Wire } | undefined;
 
   constructor(
-    private readonly rpc: T3KoneBackendRpc,
-    private readonly options: T3DirectKoneBackendOptions,
+    protected readonly rpc: T3KoneBackendRpc,
+    protected readonly options: T3KoneBackendOptions,
   ) {
     this.shellReady = new Promise((resolve) => {
       this.resolveShellReady = resolve;
@@ -125,7 +125,7 @@ export class T3DirectKoneBackend {
     for (const listener of this.listeners) listener(emitted);
   }
 
-  private async config(force = false): Promise<Wire> {
+  protected async config(force = false): Promise<Wire> {
     if (!force && this.configCache && Date.now() - this.configCache.at < 5_000) return this.configCache.value;
     const value = await this.rpc.call("server.getConfig", {});
     this.configCache = { at: Date.now(), value };
@@ -151,7 +151,7 @@ export class T3DirectKoneBackend {
     return projectPath;
   }
 
-  private async ensureShell(): Promise<void> {
+  protected async ensureShell(): Promise<void> {
     if (!this.shellStarted) {
       this.shellStarted = true;
       try {
@@ -258,7 +258,7 @@ export class T3DirectKoneBackend {
     return messages;
   }
 
-  private async maybeProjection(threadId: string): Promise<Wire | null> {
+  protected async maybeProjection(threadId: string): Promise<Wire | null> {
     try {
       return await this.projection(threadId);
     } catch {
@@ -1540,7 +1540,7 @@ export class T3DirectKoneBackend {
     }
   }
 
-  async attachmentUrl(attachmentId: string, httpUrl: string): Promise<string | null> {
+  async attachmentUrl(attachmentId: string, httpUrl = text(this.options.httpBaseUrl)): Promise<string | null> {
     const mint = await this.rpc.call("assets.createUrl", {
       resource: { _tag: "attachment", attachmentId, disposition: "attachment" },
     });
@@ -1548,7 +1548,7 @@ export class T3DirectKoneBackend {
     return relativeUrl ? new URL(relativeUrl, httpUrl).toString() : null;
   }
 
-  async readVisualSource(attachmentId: string, httpUrl: string): Promise<string | null> {
+  async readVisualSource(attachmentId: string, httpUrl = text(this.options.httpBaseUrl)): Promise<string | null> {
     const mint = await this.rpc.call("assets.createUrl", {
       resource: { _tag: "attachment", attachmentId, disposition: "attachment" },
     });
@@ -1561,7 +1561,7 @@ export class T3DirectKoneBackend {
     return await response.text();
   }
 
-  async uploadAttachment(input: Wire, httpUrl: string): Promise<Wire> {
+  async uploadAttachment(input: Wire, httpUrl = text(this.options.httpBaseUrl)): Promise<Wire> {
     const bytes = base64Bytes(text(input.data));
     const mimeType = nonEmpty(input.mimeType, "application/octet-stream");
     const type = mimeType.startsWith("image/") ? "image" : "file";
