@@ -244,6 +244,7 @@ class KoneT3Backend {
   private readonly shellThreads = new Map<string, Wire>();
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly handInRecords = new Map<string, Wire[]>();
+  private readonly editForkSources = new Map<string, string>();
   private readonly threadMessages = new Map<string, Map<string, Wire>>();
   private readonly threadHistory = new Map<string, { cursor: string | null; hasMore: boolean }>();
   private readonly worktreeSetups = new Map<string, Wire | null>();
@@ -1271,12 +1272,29 @@ class KoneT3Backend {
     const sourceThread = asObject(source.thread);
     if (!text(sourceThread.id)) throw new Error(`Unknown thread ${sourceThreadId}`);
     const sourceMessages = asArray(source.messages);
-    const sourceMessage = sourceMessages.find((message) => text(message.id) === blockId && text(message.role) === "user");
-    if (!sourceMessage) throw new Error(`Unknown user block ${blockId}`);
+    let sourceMessage = sourceMessages.find((message) => text(message.id) === blockId && text(message.role) === "user");
+    if (!sourceMessage) {
+      const bounded = await this.rpc.call("orchestration.getThreadProjection", { threadId: sourceThreadId }).catch(() => null);
+      const inherited = asArray(bounded?.visibleTurnItems).find((row) => {
+        const item = asObject(row.item ?? row);
+        return text(item.type) === "user_message" && text(item.messageId, text(item.id)) === blockId && text(row.sourceThreadId);
+      });
+      const inheritedSource = text(inherited?.sourceThreadId);
+      if (inheritedSource && inheritedSource !== sourceThreadId) {
+        return await this.forkThreadAtBlock({ ...input, sourceThreadId: inheritedSource });
+      }
+      throw new Error(`Unknown user block ${blockId}`);
+    }
     const sourceRuns = asArray(source.runs);
     const sourceRun = sourceRuns.find((run) => text(run.id) === text(sourceMessage.runId))
       ?? sourceRuns.find((run) => text(run.userMessageId) === blockId);
     if (!sourceRun) throw new Error(`User block ${blockId} has no source run`);
+    const sourceTurnItem = asArray(source.turnItems).find((item) =>
+      text(item.type) === "user_message" && text(item.messageId, text(item.id)) === blockId);
+    const sharesOpeningRun = text(sourceMessage.runId) === text(sourceRun.id) && text(sourceRun.userMessageId) !== blockId;
+    if (sharesOpeningRun || text(sourceTurnItem?.inputIntent) === "steer") {
+      throw new Error("Edit-and-resend is not available for a steered message yet.");
+    }
 
     const editedMessageId = `${requestId}:edited-message`;
     const targetBefore = await this.rpc.call("orchestration.getThreadProjection", projectionInput(threadId))
@@ -1310,7 +1328,7 @@ class KoneT3Backend {
           modelSelection: sourceThread.modelSelection,
           runtimeMode: text(sourceThread.runtimeMode, "full-access"),
           interactionMode: text(sourceThread.interactionMode, "default"),
-          workspaceStrategy: worktreePath.startsWith("/")
+          workspaceStrategy: /^(?:[a-zA-Z]:[\\/]|\\\\|[/])/.test(worktreePath)
             ? { type: "existing_worktree", worktreePath, ...(branch ? { branch } : {}) }
             : { type: "root", ...(branch ? { branch } : {}) },
           initialMessage: {
@@ -1322,6 +1340,7 @@ class KoneT3Backend {
       }
     }
 
+    if (!existed) this.editForkSources.set(threadId, sourceThreadId);
     const targetAfter = asObject(await this.rpc.call("orchestration.getThreadProjection", projectionInput(threadId)));
     if (!asArray(targetAfter.messages).some((message) => text(message.id) === editedMessageId)) {
       await this.rpc.call("orchestration.dispatchCommand", {
@@ -1559,8 +1578,9 @@ class KoneT3Backend {
     const latest = asObject(thread.latestVisibleMessage);
     const selection = this.selectionFromT3(thread);
     const lineage = asObject(thread.lineage);
+    const editForkSource = this.editForkSources.get(text(thread.id));
     const sideChat = lineage.sideChat === true && text(lineage.parentThreadId);
-    const continuation = !sideChat && text(lineage.relationshipToParent) === "fork" && text(lineage.parentThreadId);
+    const continuation = !sideChat && (editForkSource || (text(lineage.relationshipToParent) === "fork" && text(lineage.parentThreadId)));
     return {
       threadId: text(thread.id),
       projectPath: this.koneProjectPath(projectPath),
@@ -1596,13 +1616,13 @@ class KoneT3Backend {
         },
       } : {}),
       ...(continuation ? {
-        sourceThreadId: text(lineage.parentThreadId),
+        sourceThreadId: editForkSource ?? text(lineage.parentThreadId),
         forkContext: {
-          sourceThreadId: text(lineage.parentThreadId),
+          sourceThreadId: editForkSource ?? text(lineage.parentThreadId),
           forkPointBlockId: null,
           importedAt: isoMs(thread.createdAt),
           bootstrapStatus: "completed",
-          forkKind: "handoff",
+          forkKind: editForkSource ? "edit" : "handoff",
         },
       } : {}),
     };
