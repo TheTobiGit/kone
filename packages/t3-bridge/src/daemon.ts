@@ -67,8 +67,8 @@ const toFtsQuery = (rawQuery: string): string | null => {
     const words = match[1] ?? "";
     if (words.trim().length > 0) phrases.push(words);
   }
-  const withoutPhrases = rawQuery.replace(/"[^"]*"/g, " ");
-  const terms = (withoutPhrases.match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).filter((term) => /[\p{L}\p{N}]/u.test(term));
+  const withoutPhrases = rawQuery.replace(/"[^"]*"/g, " ").normalize("NFKD").replace(/\p{M}+/gu, "");
+  const terms = withoutPhrases.match(/[\p{L}\p{N}]+/gu) ?? [];
   for (const phrase of phrases) clauses.push(quoted(phrase));
   for (const term of terms) clauses.push(quoted(term));
   return clauses.length > 0 ? clauses.join(" AND ") : null;
