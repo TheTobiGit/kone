@@ -191,6 +191,12 @@ export function createT3KoneAgentApiParts(
           () => call<void>("agent.history.setVisited", [threadId, at]),
         )
       : (threadId, at) => call("agent.history.setVisited", [threadId, at]),
+    handInsForThread: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.handInsForThread(threadId),
+          () => call("agent.history.handInsForThread", [threadId]),
+        )
+      : (threadId) => call("agent.history.handInsForThread", [threadId]),
     continuationsFromSource: directBackend
       ? (sourceThreadId) => directOrDaemon(
           () => directBackend.continuationsFromSource(sourceThreadId),
@@ -370,6 +376,12 @@ export function createT3KoneAgentApiParts(
           () => call("agent.createHandoff", [input]),
         )
       : (input) => call("agent.createHandoff", [input]),
+    handIn: directBackend
+      ? (input) => directOrDaemon(
+          () => directBackend.handIn(input),
+          () => call("agent.handIn", [input]),
+        )
+      : (input) => call("agent.handIn", [input]),
     rewindConversationOnly: directBackend
       ? (input) => directOrDaemon(
           () => directBackend.rewindConversationOnly(input),

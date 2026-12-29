@@ -72,6 +72,7 @@ export class T3DirectKoneBackend {
   private readonly projectsByRoot = new Map<string, Wire>();
   private readonly shellThreads = new Map<string, Wire>();
   private readonly sessions = new Map<string, SessionRecord>();
+  private readonly handInRecords = new Map<string, Wire[]>();
   private readonly threadMessages = new Map<string, Map<string, Wire>>();
   private readonly threadHistory = new Map<string, { cursor: string | null; hasMore: boolean }>();
   private readonly worktreeSetups = new Map<string, Wire | null>();
@@ -228,6 +229,7 @@ export class T3DirectKoneBackend {
   }
 
   private async projection(threadId: string): Promise<Wire> {
+    await this.ensureShell();
     const projection = await this.rpc.call("orchestration.getThreadProjection", { threadId });
     const messages = this.messageMap(threadId);
     for (const message of asArray(projection.messages)) {
@@ -911,6 +913,91 @@ export class T3DirectKoneBackend {
       ...(text(selection.model) ? { model: text(selection.model) } : {}),
       status: "created",
     };
+  }
+
+  async handIn(input: Wire): Promise<Wire> {
+    const threadId = text(input.threadId);
+    const target = asObject(input.target);
+    const provider = text(target.provider) as ProviderKind;
+    if (!threadId || !provider) throw new Error("hand-in requires threadId and target provider");
+    const projection = await this.projection(threadId);
+    const thread = asObject(projection.thread);
+    const fromProvider = this.providerForThread(thread);
+    const fromModel = text(thread.modelSelection?.model);
+    const existing = this.sessions.get(threadId);
+    const session: SessionRecord = {
+      threadId,
+      provider,
+      cwd: existing?.cwd ?? (this.projectPathFor(thread.projectId) || text(this.threadMeta(threadId).cwd, "/")),
+      ...(text(target.model) ? { model: text(target.model) } : {}),
+      ...(text(target.mode) ? { mode: text(target.mode) } : {}),
+      ...(text(target.effort) ? { effort: text(target.effort) } : {}),
+    };
+    this.sessions.set(threadId, session);
+    const selection = this.modelSelection(session, { provider, model: text(target.model), effort: text(target.effort) });
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "provider.switch",
+      commandId: uuid(),
+      threadId,
+      modelSelection: selection,
+    });
+    if (text(target.mode)) {
+      await this.rpc.call("orchestration.dispatchCommand", {
+        type: "thread.runtime-mode.set",
+        commandId: uuid(),
+        threadId,
+        runtimeMode: this.runtimeMode(target.mode),
+      });
+    }
+    const record = {
+      threadId,
+      fromProvider,
+      ...(fromModel ? { fromModel } : {}),
+      toProvider: provider,
+      ...(text(selection.model) ? { toModel: text(selection.model) } : {}),
+      at: Date.now(),
+    };
+    this.handInRecords.set(threadId, [...(this.handInRecords.get(threadId) ?? []), record]);
+    return {
+      threadId,
+      record,
+      session: {
+        threadId,
+        provider,
+        cwd: session.cwd,
+        status: "ready",
+        ...(text(selection.model) ? { model: text(selection.model) } : {}),
+        mode: session.mode ?? "full-access",
+      },
+    };
+  }
+
+  async handInsForThread(threadId: string): Promise<Wire[]> {
+    return this.projection(threadId).then((projection) => {
+      const source = asArray(projection.visibleTurnItems).length > 0
+        ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
+        : asArray(projection.turnItems);
+      const canonical = source
+        .filter((item) => text(item.type) === "handoff")
+        .map((item) => {
+          const fromInstance = text(asArray(item.fromProviderInstanceIds).at(-1));
+          const fromSelection = asArray(item.fromModelSelections).at(-1);
+          const fromProvider = this.canonicalProvider(fromInstance) ?? "codex";
+          const toProvider = this.canonicalProvider(item.toProviderInstanceId) ?? "codex";
+          return {
+            threadId,
+            fromProvider,
+            ...(text(fromSelection?.model) ? { fromModel: text(fromSelection.model) } : {}),
+            toProvider,
+            ...(text(item.toModel) ? { toModel: text(item.toModel) } : {}),
+            at: isoMs(item.startedAt ?? item.updatedAt),
+          };
+        });
+      const canonicalKeys = new Set(canonical.map((record) => `${record.fromProvider}>${record.toProvider}:${record.toModel ?? ""}`));
+      const local = (this.handInRecords.get(threadId) ?? []).filter((record) =>
+        !canonicalKeys.has(`${record.fromProvider}>${record.toProvider}:${record.toModel ?? ""}`));
+      return [...canonical, ...local].sort((left, right) => left.at - right.at);
+    });
   }
 
   async rewindConversationOnly(input: Wire): Promise<Wire> {
