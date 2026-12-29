@@ -827,6 +827,16 @@ export class T3DirectKoneBackend {
     };
   }
 
+  private emitProjectionGate(threadId: string, projection: Wire, requestId: string, provider: ProviderKind): void {
+    const source = asArray(projection.visibleTurnItems).length > 0
+      ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
+      : asArray(projection.turnItems);
+    const item = source.find((candidate) =>
+      text(candidate.requestId) === requestId
+      && text(candidate.type) === "approval_request");
+    if (item) this.handleTurnItem(threadId, item, provider);
+  }
+
   private queueSpawnedShellEvent(threadId: string): void {
     if (!threadId) return;
     const previous = this.spawnedEventQueues.get(threadId) ?? Promise.resolve();
@@ -839,6 +849,7 @@ export class T3DirectKoneBackend {
         const projection = await this.maybeProjection(threadId);
         const gate = projection ? t3PendingGate(projection, text(pending.id)) : undefined;
         if (gate) row.gate = gate;
+        if (projection) this.emitProjectionGate(threadId, projection, text(pending.id), row.provider);
       }
       const fingerprint = JSON.stringify([
         row.status,
@@ -884,6 +895,7 @@ export class T3DirectKoneBackend {
         const projection = await this.maybeProjection(row.threadId);
         const gate = projection ? t3PendingGate(projection, text(pending.id)) : undefined;
         if (gate) row.gate = gate;
+        if (projection) this.emitProjectionGate(row.threadId, projection, text(pending.id), row.provider);
       }
       rows.push(row);
     }
