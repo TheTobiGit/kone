@@ -263,6 +263,8 @@ export function createHandoffThread(input: CreateHandoffInput): CreateHandoffRes
   if (targetModel) forkInput.model = targetModel;
   const selection: NonNullable<StoredThreadMeta["selection"]> = {};
   if (input.target.effort) selection.effort = input.target.effort;
+  if (input.target.serviceTier) selection.serviceTier = input.target.serviceTier;
+  if (input.target.contextWindow) selection.contextWindow = input.target.contextWindow;
   if (input.target.mode) selection.mode = input.target.mode;
   if (Object.keys(selection).length > 0) forkInput.selection = selection;
   const written = store.writeForkThread(forkInput);
