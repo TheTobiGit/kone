@@ -32,6 +32,7 @@ const { resolve: resolveProfile } = useProfile();
 const providers = useAgentProviders();
 const providerSettings = useProviderSettings();
 const upkeep = useProviderMaintenance();
+const t3Connection = useT3Connection();
 
 const readyEnabledCount = computed(
   () =>
@@ -51,6 +52,9 @@ const providerSummary = computed(() => {
   if (behind) return `${behind} update${behind === 1 ? "" : "s"}`;
   return readyEnabledCount.value ? `${readyEnabledCount.value} ready` : "";
 });
+const t3Summary = computed(() =>
+  t3Connection.checked.value ? (t3Connection.paired.value ? "paired" : "not paired") : "",
+);
 
 // ── agents ───────────────────────────────────────────────────────────────────
 // The row names who answers rather than counting the roster: with one agent a
@@ -154,6 +158,17 @@ const groups = computed<{ title: string; rows: RootRow[] }[]>(() => [
         summary: providerSummary.value,
         alert: upkeep.outdated.value.length > 0,
       },
+      ...(t3Connection.enabled.value
+        ? [
+            {
+              pane: "t3Connection" as const,
+              label: "T3 server",
+              glyph: "connection" as const,
+              summary: t3Summary.value,
+              alert: t3Connection.checked.value && !t3Connection.paired.value,
+            },
+          ]
+        : []),
       { pane: "agentSkills", label: "Skills", glyph: "skills" },
       { pane: "agentsUsage", label: "Usage", glyph: "usage" },
     ],
@@ -239,6 +254,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 onMounted(() => {
   resolveProfile();
+  if (t3Connection.enabled.value) void t3Connection.refresh();
   window.addEventListener("keydown", onKeydown);
 });
 onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
@@ -296,6 +312,8 @@ watch(
     <SettingsConversationPane v-if="pane === 'conversation'" :open="open" @back="backToRoot" />
 
     <SettingsProvidersPane v-if="pane === 'providers'" :open="open" @back="backToRoot" />
+
+    <SettingsT3ConnectionPane v-if="pane === 't3Connection'" :open="open" @back="backToRoot" />
 
     <SettingsAgentsUsagePane v-if="pane === 'agentsUsage'" :open="open" @back="backToRoot" />
 

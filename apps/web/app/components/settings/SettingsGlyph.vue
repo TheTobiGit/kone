@@ -28,6 +28,7 @@ export type SettingsGlyphKind =
   | "inbox"
   | "assistant"
   | "providers"
+  | "connection"
   | "skills"
   | "usage";
 
@@ -172,6 +173,15 @@ defineProps<{ kind: SettingsGlyphKind; live?: boolean }>();
         <path class="pin" d="M21 9.5h-2.5M21 14.5h-2.5" style="--k: 1" />
         <path class="pin" d="M14.5 21v-2.5M9.5 21v-2.5" style="--k: 2" />
         <path class="pin" d="M3 14.5h2.5M3 9.5h2.5" style="--k: 3" />
+      </template>
+
+      <!-- T3 server: device and server beads, the link carrying a pulse. -->
+      <template v-else-if="kind === 'connection'">
+        <g class="d"><path d="M9.4 10.4 14.6 13.6" pathLength="1" /></g>
+        <g class="d"><circle cx="7" cy="8" r="3" pathLength="1" /></g>
+        <g class="d"><circle cx="17" cy="16" r="3" pathLength="1" /></g>
+        <circle class="conn-bead conn-bead--a" cx="9.4" cy="10.4" r="1" stroke="none" />
+        <circle class="conn-bead conn-bead--b" cx="14.6" cy="13.6" r="1" stroke="none" />
       </template>
 
       <!-- Skills: three blocks set, the fourth slots in and clicks home. -->
@@ -495,6 +505,22 @@ svg * {
 @keyframes sg-signal {
   0%, 50%, 100% { stroke: currentColor; }
   20% { stroke: var(--ink); }
+}
+
+/* ── connection ────────────────────────────────────────────────────────────── */
+.conn-bead {
+  fill: currentColor;
+  opacity: 0;
+}
+.gt--live .conn-bead--a {
+  animation: conn-pulse-a 1.5s ease-in-out infinite;
+}
+.gt--live .conn-bead--b {
+  animation: conn-pulse-a 1.5s ease-in-out 750ms infinite reverse;
+}
+@keyframes conn-pulse-a {
+  0%, 100% { opacity: 0; transform: scale(0.5); }
+  45%, 60% { opacity: 1; transform: scale(1); }
 }
 
 /* ── skills ────────────────────────────────────────────────────────────────── */

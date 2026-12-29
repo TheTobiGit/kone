@@ -25,6 +25,7 @@ export type SettingsPane =
   | "inbox"
   | "assistant"
   | "providers"
+  | "t3Connection"
   | "agentsUsage"
   | "agentSkills"
   | "teams";
@@ -68,6 +69,7 @@ const PANE_MEASURE = {
   inbox: "compact",
   assistant: "compact",
   providers: "page",
+  t3Connection: "compact",
   agentsUsage: "page",
   agentSkills: "page",
   teams: "page",
