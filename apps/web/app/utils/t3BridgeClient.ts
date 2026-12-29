@@ -23,6 +23,8 @@ export type T3BridgeClientOptions = {
   token: string;
   serverUrl?: string;
   mintTicket?: () => Promise<T3DirectTicketMint>;
+  /** Whether canonical T3 is currently usable. Pairing can flip this without a reload. */
+  directActive?: () => Promise<boolean>;
   replayAsCodex?: boolean;
   projectAliases?: Record<string, string>;
 };
@@ -94,6 +96,14 @@ export function createT3KoneAgentApiParts(
     projectAliases: options.projectAliases,
   };
   const directBackend = direct ? new T3DirectKoneBackend(direct, directBackendOptions) : undefined;
+  const useDirect = async (): Promise<boolean> => {
+    if (!direct || !directBackend) return false;
+    if (!options.directActive) return true;
+    return await options.directActive().catch(() => false);
+  };
+  const directOrDaemon = async <T>(directCall: () => Promise<T>, daemonCall: () => Promise<T>): Promise<T> =>
+    await useDirect() ? directCall() : daemonCall();
+
   let directConfigCache: { at: number; value: object } | undefined;
   const directConfig = async (force = false): Promise<object> => {
     if (!direct) throw new Error("T3 direct server transport is not configured");
@@ -115,14 +125,28 @@ export function createT3KoneAgentApiParts(
 
   const historyOverrides: Partial<KoneAgentHistoryApi> = {
     latest: directBackend
-      ? async (projectPath) => (await directBackend.historyList(projectPath))[0] ?? null
+      ? (projectPath) => directOrDaemon(
+          async () => (await directBackend.historyList(projectPath))[0] ?? null,
+          () => call("agent.history.latest", [projectPath]),
+        )
       : (projectPath) => call("agent.history.latest", [projectPath]),
-    thread: directBackend ? (threadId) => directBackend.storedThread(threadId) : (threadId) => call("agent.history.thread", [threadId]),
+    thread: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.storedThread(threadId),
+          () => call("agent.history.thread", [threadId]),
+        )
+      : (threadId) => call("agent.history.thread", [threadId]),
     threadPage: directBackend
-      ? (threadId, options) => directBackend.threadPage(threadId, options)
+      ? (threadId, options) => directOrDaemon(
+          () => directBackend.threadPage(threadId, options),
+          () => call("agent.history.threadPage", [threadId, options]),
+        )
       : (threadId, options) => call("agent.history.threadPage", [threadId, options]),
     list: directBackend
-      ? (projectPath, options) => directBackend.historyList(projectPath, options)
+      ? (projectPath, options) => directOrDaemon(
+          () => directBackend.historyList(projectPath, options),
+          () => call("agent.history.list", [projectPath, options]),
+        )
       : (projectPath, options) => call("agent.history.list", [projectPath, options]),
     archive: (threadId, archived) => call("agent.history.archive", [threadId, archived]),
     remove: (threadId) => call("agent.history.remove", [threadId]),
@@ -131,58 +155,164 @@ export function createT3KoneAgentApiParts(
     setVisited: (threadId, at) => call("agent.history.setVisited", [threadId, at]),
     turnTraces: (threadId) => call("agent.history.turnTraces", [threadId]),
     search: directBackend
-      ? (query, options) => directBackend.search(query, options)
+      ? (query, options) => directOrDaemon(
+          () => directBackend.search(query, options),
+          () => call("agent.history.search", [query, options]),
+        )
       : (query, options) => call("agent.history.search", [query, options]),
+  };
+
+  const daemonOnEvent = (cb: (event: RuntimeEvent) => void): (() => void) => {
+    connectEvents();
+    listeners.add(cb);
+    return () => listeners.delete(cb);
+  };
+
+  const eventSubscribers = new Set<(event: RuntimeEvent) => void>();
+  let eventSourceMode: "unknown" | "direct" | "daemon" = "unknown";
+  let unsubscribeEventSource: (() => void) | undefined;
+  let pairingListenerInstalled = false;
+  const forwardEvent = (event: RuntimeEvent): void => {
+    for (const subscriber of eventSubscribers) subscriber(event);
+  };
+  const syncEventSource = async (): Promise<void> => {
+    if (eventSubscribers.size === 0) return;
+    const nextMode = (await useDirect()) && directBackend ? "direct" as const : "daemon" as const;
+    if (nextMode === eventSourceMode) return;
+    eventSourceMode = nextMode;
+    unsubscribeEventSource?.();
+    unsubscribeEventSource = nextMode === "direct" && directBackend
+      ? directBackend.onEvent(forwardEvent)
+      : daemonOnEvent(forwardEvent);
+  };
+  const subscribeEvents = (cb: (event: RuntimeEvent) => void): (() => void) => {
+    eventSubscribers.add(cb);
+    if (!pairingListenerInstalled) {
+      pairingListenerInstalled = true;
+      window.addEventListener("kone:t3-pairing-changed", () => void syncEventSource());
+    }
+    void syncEventSource();
+    return () => {
+      eventSubscribers.delete(cb);
+      if (eventSubscribers.size > 0) return;
+      unsubscribeEventSource?.();
+      unsubscribeEventSource = undefined;
+      eventSourceMode = "unknown";
+    };
   };
 
   const overrides: Partial<KoneAgentApi> = {
     surface: direct
-      ? async () => ({ version: 1, savedAt: Date.now(), ...(await directSurface()) })
+      ? () => directOrDaemon(
+          async () => ({ version: 1, savedAt: Date.now(), ...(await directSurface()) }),
+          () => call("agent.surface"),
+        )
       : () => call("agent.surface"),
     warm: direct
-      ? async () => {
-          await directConfig(true);
-        }
+      ? () => directOrDaemon(
+          async () => {
+            await directConfig(true);
+          },
+          () => call("agent.warm"),
+        )
       : () => call("agent.warm"),
-    discover: direct ? async () => (await directSurface(true)).statuses : () => call("agent.discover"),
+    discover: direct
+      ? () => directOrDaemon(
+          async () => (await directSurface(true)).statuses,
+          () => call("agent.discover"),
+        )
+      : () => call("agent.discover"),
     models: direct
-      ? async (provider: ProviderKind) => (await directSurface(true)).models[provider] ?? []
+      ? (provider: ProviderKind) => directOrDaemon(
+          async () => (await directSurface(true)).models[provider] ?? [],
+          () => call("agent.models", [provider]),
+        )
       : (provider: ProviderKind) => call("agent.models", [provider]),
     onProvidersChanged: () => () => {},
     onModelsChanged: () => () => {},
-    startSession: directBackend ? (input: SessionStartInput) => directBackend.startSession(input) : (input: SessionStartInput) => call("agent.startSession", [input]),
+    startSession: directBackend
+      ? (input: SessionStartInput) => directOrDaemon(
+          () => directBackend.startSession(input),
+          () => call("agent.startSession", [input]),
+        )
+      : (input: SessionStartInput) => call("agent.startSession", [input]),
     sendTurn: directBackend
-      ? (input: SendTurnInput) => directBackend.sendTurn(input)
+      ? (input: SendTurnInput) => directOrDaemon(
+          () => directBackend.sendTurn(input),
+          () => call<TurnStartResult>("agent.sendTurn", [input]),
+        )
       : (input: SendTurnInput) => call<TurnStartResult>("agent.sendTurn", [input]),
     steerTurn: directBackend
-      ? (input: SendTurnInput) => directBackend.sendTurn({ ...input, dispatchMode: "steer" })
+      ? (input: SendTurnInput) => directOrDaemon(
+          () => directBackend.sendTurn({ ...input, dispatchMode: "steer" }),
+          () => call<TurnStartResult>("agent.steerTurn", [input]),
+        )
       : (input: SendTurnInput) => call<TurnStartResult>("agent.steerTurn", [input]),
-    interrupt: directBackend ? (threadId) => directBackend.interrupt(threadId) : (threadId) => call("agent.interrupt", [threadId]),
-    stop: directBackend ? (threadId) => directBackend.interrupt(threadId) : (threadId) => call("agent.stop", [threadId]),
-    stopSession: directBackend ? (threadId) => directBackend.interrupt(threadId) : (threadId) => call("agent.stopSession", [threadId]),
+    interrupt: directBackend
+      ? (threadId) => directOrDaemon(
+          async () => {
+            await directBackend.interrupt(threadId);
+          },
+          () => call<void>("agent.interrupt", [threadId]),
+        )
+      : (threadId) => call("agent.interrupt", [threadId]),
+    stop: directBackend
+      ? (threadId) => directOrDaemon(
+          async () => {
+            await directBackend.interrupt(threadId);
+          },
+          () => call<void>("agent.stop", [threadId]),
+        )
+      : (threadId) => call("agent.stop", [threadId]),
+    stopSession: directBackend
+      ? (threadId) => directOrDaemon(
+          async () => {
+            await directBackend.interrupt(threadId);
+          },
+          () => call<void>("agent.stopSession", [threadId]),
+        )
+      : (threadId) => call("agent.stopSession", [threadId]),
     cancelWorkspace: (threadId) => call("agent.cancelWorkspace", [threadId]),
     setThreadSelection: directBackend
-      ? (threadId, selection) => directBackend.setThreadSelection(threadId, selection)
+      ? (threadId, selection) => directOrDaemon(
+          () => directBackend.setThreadSelection(threadId, selection),
+          () => call("agent.setThreadSelection", [threadId, selection]),
+        )
       : (threadId, selection) => call("agent.setThreadSelection", [threadId, selection]),
     compactThread: directBackend
-      ? (threadId) => directBackend.compactThread(threadId)
+      ? (threadId) => directOrDaemon(
+          () => directBackend.compactThread(threadId),
+          () => call<CompactThreadResult>("agent.compactThread", [threadId]),
+        )
       : (threadId) => call<CompactThreadResult>("agent.compactThread", [threadId]),
     respond: directBackend
-      ? (threadId, requestId, decision: ApprovalDecision) => directBackend.respond(threadId, requestId, decision)
+      ? (threadId, requestId, decision: ApprovalDecision) => directOrDaemon(
+          () => directBackend.respond(threadId, requestId, decision),
+          () => call("agent.respond", [threadId, requestId, decision]),
+        )
       : (threadId, requestId, decision: ApprovalDecision) => call("agent.respond", [threadId, requestId, decision]),
     respondUserInput: directBackend
       ? (threadId, requestId, answers: UserInputAnswers, attachments?: UserInputAnswerAttachments) =>
-          directBackend.respondUserInput(threadId, requestId, answers, attachments)
+          directOrDaemon(
+            () => directBackend.respondUserInput(threadId, requestId, answers, attachments),
+            () => call("agent.respondUserInput", [threadId, requestId, answers, attachments]),
+          )
       : (threadId, requestId, answers: UserInputAnswers, attachments?: UserInputAnswerAttachments) =>
           call("agent.respondUserInput", [threadId, requestId, answers, attachments]),
     uploadAttachment: directBackend && options.serverUrl
-      ? (input) => directBackend.uploadAttachment(input, options.serverUrl ?? "")
+      ? (input) => directOrDaemon(
+          () => directBackend.uploadAttachment(input, options.serverUrl ?? ""),
+          () => call<ChatAttachment>("agent.uploadAttachment", [input]),
+        )
       : (input) => call<ChatAttachment>("agent.uploadAttachment", [input]),
     discardAttachment: direct
-      ? async (threadId, attachmentId) => {
-          await direct.call("attachments.delete", { attachmentId });
-          return true;
-        }
+      ? (threadId, attachmentId) => directOrDaemon(
+          async () => {
+            await direct.call("attachments.delete", { attachmentId });
+            return true;
+          },
+          () => call("agent.discardAttachment", [threadId, attachmentId]),
+        )
       : (threadId, attachmentId) => call("agent.discardAttachment", [threadId, attachmentId]),
     getAttachmentPath: (attachmentId) => call("agent.getAttachmentPath", [attachmentId]),
     showAttachmentInFolder: (attachmentId) => call("agent.showAttachmentInFolder", [attachmentId]),
@@ -190,13 +320,7 @@ export function createT3KoneAgentApiParts(
     queuedTurns: (threadId) => call("agent.queuedTurns", [threadId]),
     spawnChildren: (threadId) => call("agent.spawnChildren", [threadId]),
     spawnChildrenPage: (threadId, options) => call("agent.spawnChildrenPage", [threadId, options]),
-    onEvent: directBackend
-      ? (cb) => directBackend.onEvent(cb)
-      : (cb) => {
-          connectEvents();
-          listeners.add(cb);
-          return () => listeners.delete(cb);
-        },
+    onEvent: subscribeEvents,
   };
 
   // SAFETY: an absent browser-dev fallback behaves as an empty object here; the

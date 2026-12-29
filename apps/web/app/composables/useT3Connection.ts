@@ -52,6 +52,7 @@ export function useT3Connection() {
     try {
       await active.pair(input);
       paired.value = true;
+      window.dispatchEvent(new Event("kone:t3-pairing-changed"));
       return true;
     } catch (cause) {
       error.value = errorMessage(cause);
@@ -67,6 +68,7 @@ export function useT3Connection() {
     try {
       await currentSession()?.clear();
       paired.value = false;
+      window.dispatchEvent(new Event("kone:t3-pairing-changed"));
       return true;
     } catch (cause) {
       error.value = errorMessage(cause);

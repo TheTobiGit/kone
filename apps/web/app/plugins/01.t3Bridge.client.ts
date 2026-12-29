@@ -48,6 +48,8 @@ export default defineNuxtPlugin({
         if (brokerMint) return brokerMint();
         throw new Error("T3 pairing required");
       };
+      clientOptions.directActive = async () =>
+        (await dpopSession.hasSession().catch(() => false)) || brokerMint !== undefined;
     }
     if (projectAliases) clientOptions.projectAliases = projectAliases;
     // SAFETY: the dev stand-in exposes only its reach type, while a real shell
