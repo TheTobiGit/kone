@@ -88,6 +88,9 @@ class T3RpcClient {
       this.socket = socket;
       const settleOpen = () => {
         socket.off("error", settleError);
+        socket.on("error", (error) => {
+          console.error("[kone-t3] upstream websocket error:", error.message);
+        });
         resolve();
       };
       const settleError = (error: Error) => {
