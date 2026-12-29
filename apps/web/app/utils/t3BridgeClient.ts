@@ -354,6 +354,12 @@ export function createT3KoneAgentApiParts(
           () => call("agent.setThreadSelection", [threadId, selection]),
         )
       : (threadId, selection) => call("agent.setThreadSelection", [threadId, selection]),
+    createSideChat: directBackend
+      ? (input) => directOrDaemon(
+          () => directBackend.createSideChat(input),
+          () => call("agent.createSideChat", [input]),
+        )
+      : (input) => call("agent.createSideChat", [input]),
     compactThread: directBackend
       ? (threadId) => directOrDaemon(
           () => directBackend.compactThread(threadId),

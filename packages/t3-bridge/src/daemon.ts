@@ -828,6 +828,104 @@ class KoneT3Backend {
     return { ok: true };
   }
 
+  private async createSideChat(input: Wire): Promise<Wire> {
+    const threadId = text(input.threadId);
+    const sourceThreadId = text(input.sourceThreadId);
+    if (!text(input.requestId) || !threadId || !sourceThreadId) {
+      throw new Error("create-side-chat requires requestId, threadId and sourceThreadId");
+    }
+    const source = await this.maybeProjection(sourceThreadId);
+    if (!source) throw new Error(`Side chat source thread not found: ${sourceThreadId}`);
+    const existingTarget = await this.maybeProjection(threadId);
+    if (existingTarget) {
+      const provider = this.providerForThread(asObject(existingTarget.thread));
+      return {
+        requestId: text(input.requestId),
+        threadId,
+        sourceThreadId,
+        provider,
+        ...(text(existingTarget.thread?.modelSelection?.model) ? { model: text(existingTarget.thread.modelSelection.model) } : {}),
+        status: "exists",
+      };
+    }
+    const family = await this.rpc.call("orchestration.getThreadFamily", { threadId: sourceThreadId });
+    const existingSideChat = asArray(family.threads).find((thread) =>
+      thread.lineage?.sideChat === true && text(thread.lineage.parentThreadId) === sourceThreadId);
+    if (existingSideChat) {
+      const provider = this.providerForThread(existingSideChat);
+      return {
+        requestId: text(input.requestId),
+        threadId: text(existingSideChat.id),
+        sourceThreadId,
+        provider,
+        ...(text(existingSideChat.modelSelection?.model) ? { model: text(existingSideChat.modelSelection.model) } : {}),
+        status: "exists",
+      };
+    }
+
+    const sourceThread = asObject(source.thread);
+    if (sourceThread.lineage?.sideChat === true) {
+      throw new Error("A side chat cannot be forked from another side chat");
+    }
+    const sourceProvider = this.providerForThread(sourceThread);
+    const target = asObject(input.target);
+    const provider = (text(target.provider) as ProviderKind) || sourceProvider;
+    const inheritedModel = provider === sourceProvider ? text(sourceThread.modelSelection?.model) : "";
+    const model = text(target.model) || inheritedModel;
+    const projectPath = this.projectPathFor(sourceThread.projectId);
+    const session: SessionRecord = {
+      threadId,
+      provider,
+      cwd: projectPath || text(this.threadMeta(sourceThreadId).cwd, "/"),
+      ...(model ? { model } : {}),
+      ...(text(target.mode) ? { mode: text(target.mode) } : {}),
+      ...(text(target.effort) ? { effort: text(target.effort) } : {}),
+    };
+    this.sessions.set(threadId, session);
+    const promptTitle = text(input.prompt).trim().split(/\s+/).filter(Boolean).slice(0, 8).join(" ").slice(0, 80);
+    const title = text(input.title) || promptTitle || text(sourceThread.title) || "Conversation";
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "thread.fork",
+      commandId: text(input.requestId),
+      createdBy: "user",
+      creationSource: "web",
+      sourceThreadId,
+      targetThreadId: threadId,
+      sourcePoint: { type: "latest_stable" },
+      title,
+      sideChat: true,
+    });
+    const selection = this.modelSelection(session, { provider, model, effort: text(target.effort) });
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "thread.model-selection.set",
+      commandId: randomUUID(),
+      threadId,
+      modelSelection: selection,
+    });
+    if (text(target.mode)) {
+      await this.rpc.call("orchestration.dispatchCommand", {
+        type: "thread.runtime-mode.set",
+        commandId: randomUUID(),
+        threadId,
+        runtimeMode: this.runtimeMode(target.mode),
+      });
+    }
+    this.emitEvent({
+      ...this.baseEvent(threadId, provider),
+      type: "thread.sidechat-created",
+      sourceThreadId,
+      requestId: text(input.requestId),
+    });
+    return {
+      requestId: text(input.requestId),
+      threadId,
+      sourceThreadId,
+      provider,
+      ...(text(selection.model) ? { model: text(selection.model) } : {}),
+      status: "created",
+    };
+  }
+
   private async compactThread(threadId: string): Promise<Wire> {
     if (this.compactingThreads.has(threadId)) {
       throw new Error(`Context compaction is already in progress for thread ${threadId}.`);
@@ -995,6 +1093,8 @@ class KoneT3Backend {
     const lastVisitedAt = thread.lastVisitedAt ? isoMs(thread.lastVisitedAt) : null;
     const latest = asObject(thread.latestVisibleMessage);
     const selection = this.selectionFromT3(thread);
+    const lineage = asObject(thread.lineage);
+    const sideChat = lineage.sideChat === true && text(lineage.parentThreadId);
     return {
       threadId: text(thread.id),
       projectPath: this.koneProjectPath(projectPath),
@@ -1014,6 +1114,21 @@ class KoneT3Backend {
       doneAt: settledAt,
       ...(text(thread.title) ? { title: text(thread.title) } : {}),
       ...(text(latest.text) ? { snippet: text(latest.text).slice(0, 240) } : {}),
+      ...(sideChat ? {
+        sourceThreadId: text(lineage.parentThreadId),
+        forkContext: {
+          sourceThreadId: text(lineage.parentThreadId),
+          forkPointBlockId: null,
+          importedAt: isoMs(thread.createdAt),
+          bootstrapStatus: "completed",
+          forkKind: "side_chat",
+        },
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: "side_chat",
+          rootThreadId: text(thread.id),
+        },
+      } : {}),
     };
   }
 
@@ -1767,6 +1882,8 @@ class KoneT3Backend {
       case "agent.setThreadSelection":
         await this.setThreadSelection(text(args[0]), asObject(args[1]));
         return null;
+      case "agent.createSideChat":
+        return await this.createSideChat(asObject(args[0]));
       case "agent.compactThread":
         return await this.compactThread(text(args[0]));
       case "agent.uploadAttachment":
