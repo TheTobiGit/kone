@@ -5,6 +5,11 @@ export default defineEventHandler(async (event) => {
   if (process.env.NODE_ENV === "production") {
     throw createError({ statusCode: 404, statusMessage: "T3 direct ticket broker is unavailable" });
   }
+  const remoteAddress = event.node.req.socket.remoteAddress ?? "";
+  const loopback = remoteAddress === "127.0.0.1" || remoteAddress === "::1" || remoteAddress === "::ffff:127.0.0.1";
+  if (!loopback) {
+    throw createError({ statusCode: 403, statusMessage: "T3 direct ticket broker is local only" });
+  }
   const config = useRuntimeConfig(event);
   const serverUrl = config.public.t3ServerUrl;
   const token = config.t3DirectToken;
