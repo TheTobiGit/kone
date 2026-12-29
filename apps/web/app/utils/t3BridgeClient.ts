@@ -148,11 +148,47 @@ export function createT3KoneAgentApiParts(
           () => call("agent.history.list", [projectPath, options]),
         )
       : (projectPath, options) => call("agent.history.list", [projectPath, options]),
-    archive: (threadId, archived) => call("agent.history.archive", [threadId, archived]),
-    remove: (threadId) => call("agent.history.remove", [threadId]),
-    setPinned: (threadId, pinned) => call("agent.history.setPinned", [threadId, pinned]),
-    setDone: (threadId, done) => call("agent.history.setDone", [threadId, done]),
-    setVisited: (threadId, at) => call("agent.history.setVisited", [threadId, at]),
+    archive: directBackend
+      ? (threadId, archived) => directOrDaemon(
+          async () => {
+            await directBackend.dispatchSimple(archived ? "thread.archive" : "thread.unarchive", { threadId });
+            return { ok: true, threadIds: [threadId] };
+          },
+          () => call("agent.history.archive", [threadId, archived]),
+        )
+      : (threadId, archived) => call("agent.history.archive", [threadId, archived]),
+    remove: directBackend
+      ? (threadId) => directOrDaemon(
+          async () => {
+            await directBackend.dispatchSimple("thread.delete", { threadId });
+          },
+          () => call<void>("agent.history.remove", [threadId]),
+        )
+      : (threadId) => call("agent.history.remove", [threadId]),
+    setPinned: directBackend
+      ? (threadId, pinned) => directOrDaemon(
+          async () => {
+            if (pinned) await directBackend.dispatchSimple("thread.pin", { threadId, orderKey: "kone" });
+            else await directBackend.dispatchSimple("thread.unpin", { threadId });
+          },
+          () => call<void>("agent.history.setPinned", [threadId, pinned]),
+        )
+      : (threadId, pinned) => call("agent.history.setPinned", [threadId, pinned]),
+    setDone: directBackend
+      ? (threadId, done) => directOrDaemon(
+          async () => {
+            if (done) await directBackend.dispatchSimple("thread.settle", { threadId });
+            else await directBackend.dispatchSimple("thread.unsettle", { threadId, reason: "user" });
+          },
+          () => call<void>("agent.history.setDone", [threadId, done]),
+        )
+      : (threadId, done) => call("agent.history.setDone", [threadId, done]),
+    setVisited: directBackend
+      ? (threadId, at) => directOrDaemon(
+          () => directBackend.visitThread(threadId, at),
+          () => call<void>("agent.history.setVisited", [threadId, at]),
+        )
+      : (threadId, at) => call("agent.history.setVisited", [threadId, at]),
     turnTraces: (threadId) => call("agent.history.turnTraces", [threadId]),
     search: directBackend
       ? (query, options) => directOrDaemon(
