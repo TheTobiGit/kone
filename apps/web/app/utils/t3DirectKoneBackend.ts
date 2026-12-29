@@ -500,6 +500,19 @@ export class T3DirectKoneBackend {
     return asArray(projection?.runs).find((run) => LIVE_RUN_STATUSES.has(text(run.status)));
   }
 
+  async cancelWorkspace(threadId: string): Promise<void> {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      try {
+        const result = await this.rpc.call("worktreeSetup.cancel", { threadId });
+        if (result?.cancelled === true) return;
+      } catch {
+        // Cancellation is best-effort while workspace preparation is still appearing.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
   async interrupt(threadId: string): Promise<void> {
     const projection = await this.projection(threadId);
     const run = this.activeRun(projection) ?? asArray(projection?.runs).find((candidate) => text(candidate.status) === "queued");

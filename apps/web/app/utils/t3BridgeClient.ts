@@ -336,7 +336,12 @@ export function createT3KoneAgentApiParts(
           () => call<void>("agent.stopSession", [threadId]),
         )
       : (threadId) => call("agent.stopSession", [threadId]),
-    cancelWorkspace: (threadId) => call("agent.cancelWorkspace", [threadId]),
+    cancelWorkspace: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.cancelWorkspace(threadId),
+          () => call<void>("agent.cancelWorkspace", [threadId]),
+        )
+      : (threadId) => call("agent.cancelWorkspace", [threadId]),
     setThreadSelection: directBackend
       ? (threadId, selection) => directOrDaemon(
           () => directBackend.setThreadSelection(threadId, selection),
