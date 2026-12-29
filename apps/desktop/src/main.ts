@@ -285,6 +285,21 @@ if (!gotSingleInstanceLock) {
 }
 
 function registerIpc() {
+  ipcMain.handle("t3:websocket-ticket", async () => {
+    const serverUrl = process.env.KONE_T3_SERVER_URL?.trim();
+    const token = process.env.KONE_BACKEND === "t3" ? process.env.KONE_T3_DIRECT_TOKEN?.trim() : "";
+    if (!serverUrl || !token) return null;
+    const response = await net.fetch(new URL("/api/auth/websocket-ticket/rpc", serverUrl).toString(), {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) throw new Error(`T3 websocket ticket mint failed (${response.status})`);
+    // SAFETY: T3 owns the ticket endpoint response shape `{ ticket, expiresAt }`.
+    const body = await response.json() as { ticket?: unknown };
+    const ticket = body.ticket?.constructor === String ? String(body.ticket) : "";
+    return ticket || null;
+  });
+
   // Directory browsing for the in-app folder picker.
   registerFsIpc();
 

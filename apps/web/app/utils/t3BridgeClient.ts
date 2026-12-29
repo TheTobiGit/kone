@@ -22,7 +22,7 @@ export type T3BridgeClientOptions = {
   url: string;
   token: string;
   serverUrl?: string;
-  serverToken?: string;
+  mintTicket?: () => Promise<string>;
   replayAsCodex?: boolean;
   projectAliases?: Record<string, string>;
 };
@@ -86,8 +86,8 @@ export function createT3KoneAgentApiParts(
     return body.result as T;
   };
 
-  const direct = options.serverUrl && options.serverToken
-    ? createT3DirectRpcClient({ httpUrl: options.serverUrl, token: options.serverToken })
+  const direct = options.serverUrl && options.mintTicket
+    ? createT3DirectRpcClient({ httpUrl: options.serverUrl, mintTicket: options.mintTicket })
     : undefined;
   const directBackendOptions = {
     replayAsCodex: options.replayAsCodex === true,

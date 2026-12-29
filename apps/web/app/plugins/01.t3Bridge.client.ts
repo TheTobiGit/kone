@@ -28,14 +28,30 @@ export default defineNuxtPlugin({
       url: config.public.t3BridgeUrl || "http://127.0.0.1:4319",
       token: config.public.t3BridgeToken,
       serverUrl: config.public.t3ServerUrl || undefined,
-      serverToken: config.public.t3ServerToken || undefined,
       replayAsCodex: config.public.t3Replay === true,
     };
+    const shell = window.koneDesktop;
+    if (shell?.t3DirectConfigured && shell.mintT3WebSocketTicket) {
+      clientOptions.mintTicket = async () => {
+        const ticket = await shell.mintT3WebSocketTicket?.();
+        if (!ticket) throw new Error("T3 websocket ticket broker failed");
+        return ticket;
+      };
+    } else if (!shell) {
+      clientOptions.mintTicket = async () => {
+        const response = await fetch("/api/kone-t3/websocket-ticket", { method: "POST" });
+        if (!response.ok) throw new Error(`T3 websocket ticket broker failed (${response.status})`);
+        // SAFETY: the local Nitro broker owns this small `{ ticket }` response contract.
+        const body = (await response.json()) as { ticket?: unknown };
+        const ticket = body.ticket?.constructor === String ? String(body.ticket) : "";
+        if (!ticket) throw new Error("T3 websocket ticket broker response was malformed");
+        return ticket;
+      };
+    }
     if (projectAliases) clientOptions.projectAliases = projectAliases;
     // SAFETY: the dev stand-in exposes only its reach type, while a real shell
     // carries the full agent API; unmigrated methods are passed through when present.
     const { api: agent, overrides, historyOverrides } = createT3KoneAgentApiParts(base?.agent as KoneAgentApi | undefined, clientOptions);
-    const shell = window.koneDesktop;
     const noop = () => () => {};
     // Browser-dev has no native shell. These surfaces are outside the first T3
     // slice, so the facade installs inert answers there rather than letting a

@@ -19,7 +19,7 @@ type Pending = {
 
 export type T3DirectRpcClientOptions = {
   httpUrl: string;
-  token: string;
+  mintTicket: () => Promise<string>;
 };
 
 export type T3DirectRpcClient = {
@@ -29,7 +29,6 @@ export type T3DirectRpcClient = {
 };
 
 const asObject = (value: unknown): Wire => (typeof value === "object" && value !== null ? value : {});
-const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
 /** Browser/direct T3 RPC transport. Desktop and browser renderers cannot set
  *  websocket authorization headers, so each connection first mints a one-use
@@ -44,19 +43,6 @@ export function createT3DirectRpcClient(options: T3DirectRpcClientOptions): T3Di
   const subscriptions = new Map<number, Subscription>();
   const pending = new Map<number, Pending>();
 
-  const mintTicket = async (): Promise<string> => {
-    const url = new URL("/api/auth/websocket-ticket/rpc", options.httpUrl);
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { authorization: `Bearer ${options.token}` },
-    });
-    if (!response.ok) throw new Error(`T3 websocket ticket failed (${response.status})`);
-    // SAFETY: the ticket endpoint's public JSON shape is `{ ticket, expiresAt }`.
-    const body = (await response.json()) as { ticket?: unknown };
-    const ticket = text(body.ticket);
-    if (!ticket) throw new Error("T3 websocket ticket response was malformed");
-    return ticket;
-  };
 
   const wsUrl = (ticket: string): string => {
     const url = new URL(options.httpUrl);
@@ -120,7 +106,7 @@ export function createT3DirectRpcClient(options: T3DirectRpcClientOptions): T3Di
     if (socket?.readyState === WebSocket.OPEN) return;
     if (opening) return opening;
     opening = (async () => {
-      const ticket = await mintTicket();
+      const ticket = await options.mintTicket();
       await new Promise<void>((resolve, reject) => {
         const next = new WebSocket(wsUrl(ticket));
         socket = next;
