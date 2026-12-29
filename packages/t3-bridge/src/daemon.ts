@@ -16,6 +16,7 @@ import { t3CompactionRecords, t3InternalPreparationItem, t3ItemStatus, t3Project
 import { t3QueuedTurnRows } from "@kone/t3-client/queueSurface";
 import { t3TurnTraces } from "@kone/t3-client/traceSurface";
 import { t3WorkspaceStep, t3WorktreeSetupSnapshot } from "@kone/t3-client/worktreeSurface";
+import { t3PendingGate, t3SpawnedChildrenPage, t3SpawnedThread, t3SpawnedThreadMeta } from "@kone/t3-client/spawnSurface";
 
 
 type Wire = any;
@@ -245,6 +246,8 @@ class KoneT3Backend {
   private readonly worktreeStepStates = new Map<string, Map<string, string>>();
   private readonly subscribedWorktreeSetups = new Set<string>();
   private readonly subscribedThreads = new Set<string>();
+  private readonly spawnedEventRows = new Map<string, string>();
+  private readonly spawnedEventQueues = new Map<string, Promise<void>>();
   private readonly runStates = new Map<string, Map<string, string>>();
   private readonly runOrdering = new Map<string, Map<string, { position: number; ordinal: number }>>();
   private readonly startedRuns = new Set<string>();
@@ -320,8 +323,7 @@ class KoneT3Backend {
   }
 
   private handleShellValue(value: Wire): void {
-    if (value?.kind !== "snapshot" && value?.kind !== "event") return;
-    if (value.kind === "snapshot") {
+    if (value?.kind === "snapshot") {
       const snapshot = asObject(value.snapshot);
       for (const project of asArray(snapshot.projects)) this.upsertProject(project);
       for (const thread of asArray(snapshot.threads)) this.upsertThread(thread);
@@ -329,10 +331,32 @@ class KoneT3Backend {
       this.resolveShellReady();
       return;
     }
-    const event = asObject(value.event);
-    const payload = asObject(event.payload);
-    if (text(event.type).includes("project")) this.upsertProject(payload);
-    if (text(event.type).includes("thread")) this.upsertThread(payload);
+    if (value?.kind === "project.updated") {
+      this.upsertProject(asObject(value.project));
+      return;
+    }
+    if (value?.kind === "project.removed") {
+      const projectId = text(value.projectId);
+      const project = this.projects.get(projectId);
+      if (project) this.projectsByRoot.delete(text(project.workspaceRoot));
+      this.projects.delete(projectId);
+      return;
+    }
+    if (value?.kind === "thread.updated") {
+      const thread = asObject(value.thread);
+      this.upsertThread(thread);
+      this.queueSpawnedShellEvent(text(thread.id));
+      return;
+    }
+    if (value?.kind === "thread.patched") {
+      const threadId = text(value.threadId);
+      this.upsertThread({ id: threadId, ...asObject(value.patch) });
+      this.queueSpawnedShellEvent(threadId);
+      return;
+    }
+    if (value?.kind === "thread.removed") {
+      this.shellThreads.delete(text(value.threadId));
+    }
   }
 
   private upsertProject(project: Wire): void {
@@ -947,6 +971,80 @@ class KoneT3Backend {
       ...(text(thread.title) ? { title: text(thread.title) } : {}),
       ...(text(latest.text) ? { snippet: text(latest.text).slice(0, 240) } : {}),
     };
+  }
+
+  private queueSpawnedShellEvent(threadId: string): void {
+    if (!threadId) return;
+    const previous = this.spawnedEventQueues.get(threadId) ?? Promise.resolve();
+    const next = previous.catch(() => undefined).then(async () => {
+      const shell = this.threadMeta(threadId);
+      const row = t3SpawnedThread(shell, this.options.replayAsCodex);
+      if (!row) return;
+      const pending = asObject(shell.pendingRuntimeRequest);
+      if (text(pending.id)) {
+        const projection = await this.maybeProjection(threadId);
+        const gate = projection ? t3PendingGate(projection, text(pending.id)) : undefined;
+        if (gate) row.gate = gate;
+      }
+      const fingerprint = JSON.stringify([
+        row.status,
+        row.terminal,
+        row.updatedAt,
+        row.summary,
+        row.detail,
+        text(pending.id),
+        row.gate?.kind,
+      ]);
+      if (this.spawnedEventRows.get(threadId) === fingerprint) return;
+      const existed = this.spawnedEventRows.has(threadId);
+      this.spawnedEventRows.set(threadId, fingerprint);
+      this.emitEvent({
+        ...this.baseEvent(threadId, row.provider),
+        type: existed ? "thread.spawn-updated" : "thread.spawned",
+        spawned: row,
+      });
+    });
+    this.spawnedEventQueues.set(threadId, next);
+    void next.finally(() => {
+      if (this.spawnedEventQueues.get(threadId) === next) this.spawnedEventQueues.delete(threadId);
+    });
+  }
+
+  private async subagentShells(threadId: string): Promise<Wire[]> {
+    await this.ensureShell();
+    const family = await this.rpc.call("orchestration.getThreadFamily", { threadId });
+    return asArray(family.threads).filter(
+      (shell) =>
+        text(shell.lineage?.relationshipToParent) === "subagent"
+        && text(shell.lineage?.parentThreadId) === threadId,
+    );
+  }
+
+  private async spawnChildren(threadId: string): Promise<Wire[]> {
+    const rows: Wire[] = [];
+    for (const shell of await this.subagentShells(threadId)) {
+      const row = t3SpawnedThread(shell, this.options.replayAsCodex);
+      if (!row) continue;
+      const pending = asObject(shell.pendingRuntimeRequest);
+      if (text(pending.id)) {
+        const projection = await this.maybeProjection(row.threadId);
+        const gate = projection ? t3PendingGate(projection, text(pending.id)) : undefined;
+        if (gate) row.gate = gate;
+      }
+      rows.push(row);
+    }
+    rows.sort((left, right) => left.createdAt - right.createdAt || text(left.threadId).localeCompare(text(right.threadId)));
+    return rows;
+  }
+
+  private async spawnChildrenPage(threadId: string, options: Wire = {}): Promise<Wire> {
+    const items: Wire[] = [];
+    for (const shell of await this.subagentShells(threadId)) {
+      const projectPath = this.koneProjectPath(this.projectPathFor(shell.projectId));
+      const meta = t3SpawnedThreadMeta(shell, projectPath, this.options.replayAsCodex);
+      if (meta) items.push(meta);
+    }
+    return t3SpawnedChildrenPage(items, options);
   }
 
   private async historyList(projectPath: string, options?: Wire): Promise<Wire[]> {
@@ -1639,9 +1737,9 @@ class KoneT3Backend {
       case "agent.sendQueuedTurnNow":
         return await this.sendQueuedTurnNow(text(args[0]), text(args[1]));
       case "agent.spawnChildren":
-        return [];
+        return await this.spawnChildren(text(args[0]));
       case "agent.spawnChildrenPage":
-        return { items: [], total: 0, nextCursor: null };
+        return await this.spawnChildrenPage(text(args[0]), asObject(args[1]));
       case "agent.history.list":
         return await this.historyList(text(args[0]), asObject(args[1]));
       case "agent.history.latest": {

@@ -433,8 +433,18 @@ export function createT3KoneAgentApiParts(
           () => call("agent.sendQueuedTurnNow", [threadId, queueId]),
         )
       : (threadId, queueId) => call("agent.sendQueuedTurnNow", [threadId, queueId]),
-    spawnChildren: (threadId) => call("agent.spawnChildren", [threadId]),
-    spawnChildrenPage: (threadId, options) => call("agent.spawnChildrenPage", [threadId, options]),
+    spawnChildren: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.spawnChildren(threadId),
+          () => call("agent.spawnChildren", [threadId]),
+        )
+      : (threadId) => call("agent.spawnChildren", [threadId]),
+    spawnChildrenPage: directBackend
+      ? (threadId, options) => directOrDaemon(
+          () => directBackend.spawnChildrenPage(threadId, options),
+          () => call("agent.spawnChildrenPage", [threadId, options]),
+        )
+      : (threadId, options) => call("agent.spawnChildrenPage", [threadId, options]),
     onEvent: subscribeEvents,
   };
 
