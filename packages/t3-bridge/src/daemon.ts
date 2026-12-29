@@ -55,7 +55,12 @@ const asObject = (value: unknown): Wire => (typeof value === "object" && value !
 class T3RpcClient {
   private socket: WebSocket | undefined;
   private opening: Promise<void> | undefined;
+  private reconnectTimer: NodeJS.Timeout | undefined;
   private nextId = 1;
+  private readonly subscriptions = new Map<
+    string | number,
+    { tag: string; payload: Wire; onValues: (values: Wire[]) => void }
+  >();
   private readonly pending = new Map<
     string | number,
     {
@@ -106,6 +111,7 @@ class T3RpcClient {
         this.pending.clear();
         if (this.socket === socket) this.socket = undefined;
         this.opening = undefined;
+        if (this.subscriptions.size > 0) this.scheduleReconnect();
       });
     });
     try {
@@ -113,6 +119,20 @@ class T3RpcClient {
     } finally {
       this.opening = undefined;
     }
+    for (const [id, subscription] of this.subscriptions) {
+      this.sendSubscription(id, subscription, false);
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.reconnectTimer || this.socket) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      void this.connect().catch((error: unknown) => {
+        console.error("[kone-t3] upstream websocket reconnect failed:", error instanceof Error ? error.message : String(error));
+        this.scheduleReconnect();
+      });
+    }, 1000);
   }
 
   private handleMessage(raw: string): void {
@@ -155,6 +175,23 @@ class T3RpcClient {
     });
   }
 
+  private sendSubscription(
+    id: string | number,
+    subscription: { tag: string; payload: Wire; onValues: (values: Wire[]) => void },
+    initial: boolean,
+  ): void {
+    const payload = initial || typeof subscription.payload !== "object" || subscription.payload === null
+      ? subscription.payload
+      : { ...subscription.payload };
+    if (!initial && typeof payload === "object" && payload !== null) delete payload.afterSequence;
+    this.pending.set(id, {
+      resolve: () => {},
+      reject: (error) => console.error(`[kone-t3] subscription ${subscription.tag} failed:`, error.message),
+      onChunk: subscription.onValues,
+    });
+    this.socket?.send(JSON.stringify({ _tag: "Request", id, tag: subscription.tag, payload, headers: [] }));
+  }
+
   async subscribe(
     tag: string,
     payload: Wire,
@@ -162,12 +199,9 @@ class T3RpcClient {
   ): Promise<number | string> {
     await this.connect();
     const id = this.nextId++;
-    this.pending.set(id, {
-      resolve: () => {},
-      reject: (error) => console.error(`[kone-t3] subscription ${tag} failed:`, error.message),
-      onChunk: onValues,
-    });
-    this.socket?.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+    const subscription = { tag, payload, onValues };
+    this.subscriptions.set(id, subscription);
+    this.sendSubscription(id, subscription, true);
     return id;
   }
 }
