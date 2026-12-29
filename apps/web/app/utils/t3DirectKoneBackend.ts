@@ -558,6 +558,14 @@ export class T3DirectKoneBackend {
     return { threadId, provider: session?.provider ?? "codex", native: false };
   }
 
+  async attachmentUrl(attachmentId: string, httpUrl: string): Promise<string | null> {
+    const mint = await this.rpc.call("assets.createUrl", {
+      resource: { _tag: "attachment", attachmentId, disposition: "attachment" },
+    });
+    const relativeUrl = text(mint.relativeUrl);
+    return relativeUrl ? new URL(relativeUrl, httpUrl).toString() : null;
+  }
+
   async uploadAttachment(input: Wire, httpUrl: string): Promise<Wire> {
     const bytes = base64Bytes(text(input.data));
     const mimeType = nonEmpty(input.mimeType, "application/octet-stream");

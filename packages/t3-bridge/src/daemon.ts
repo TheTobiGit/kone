@@ -743,6 +743,14 @@ class KoneT3Backend {
     return { threadId, provider: session?.provider ?? "codex", native: false };
   }
 
+  private async attachmentUrl(attachmentId: string): Promise<string | null> {
+    const mint = await this.rpc.call("assets.createUrl", {
+      resource: { _tag: "attachment", attachmentId, disposition: "attachment" },
+    });
+    const relativeUrl = text(mint.relativeUrl);
+    return relativeUrl ? new URL(relativeUrl, this.options.t3HttpUrl).toString() : null;
+  }
+
   private async uploadAttachment(input: Wire): Promise<Wire> {
     const bytes = Buffer.from(text(input.data), "base64");
     const mimeType = nonEmpty(input.mimeType, "application/octet-stream");
@@ -1431,6 +1439,8 @@ class KoneT3Backend {
       case "agent.discardAttachment":
         await this.rpc.call("attachments.delete", { attachmentId: text(args[1]) });
         return true;
+      case "agent.getAttachmentUrl":
+        return await this.attachmentUrl(text(args[0]));
       case "agent.getAttachmentPath":
       case "agent.readVisualSource":
         return null;

@@ -3514,6 +3514,9 @@ export type KoneAgentApi = {
   uploadAttachment: (input: UploadAttachmentInput) => Promise<ChatAttachment>;
   /** Forget an uploaded file that was never sent with an answer. */
   discardAttachment: (threadId: string, attachmentId: string) => Promise<boolean>;
+  /** A short-lived URL that can read an attachment's bytes, when the active
+   *  backend stores attachments remotely rather than in kone's local store. */
+  getAttachmentUrl?: (attachmentId: string) => Promise<string | null>;
   /** Return the verified absolute path on disk for an attachment ID. */
   getAttachmentPath: (attachmentId: string) => Promise<string | null>;
   /** Reveal an attachment in the host's file manager (Finder / Explorer). */
