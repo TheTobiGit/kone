@@ -22,6 +22,7 @@ import ReceiptTicks from "~/components/conversation/ReceiptTicks.vue";
 import TurnActions from "~/components/conversation/TurnActions.vue";
 import RequestTrace from "~/components/conversation/RequestTrace.vue";
 import { formatFileSize } from "~/utils/formatFile";
+import { attachmentSource } from "~/utils/attachmentSource";
 
 // One user turn, extracted from ConversationThread: the request bubble (or its
 // edit field), the head / corner time / ticks its style gives it, its
@@ -280,7 +281,7 @@ const showFoot = computed(() => editing.value || props.acts === "foot");
           @click="emit('preview', img, block.attachments)"
         >
           <img
-            :src="`attachment://${img.id}`"
+            :src="attachmentSource(img.id)"
             :alt="img.name"
             class="att-thumb-img"
             loading="lazy"
@@ -295,7 +296,7 @@ const showFoot = computed(() => editing.value || props.acts === "foot");
       <div v-if="parts.videos.length" class="att-videos">
         <div v-for="vid in parts.videos" :key="vid.id" class="att-video-card">
           <video
-            :src="`attachment://${vid.id}`"
+            :src="attachmentSource(vid.id)"
             controls
             preload="metadata"
             class="att-video-player"

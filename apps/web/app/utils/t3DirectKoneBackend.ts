@@ -659,6 +659,19 @@ export class T3DirectKoneBackend {
     return relativeUrl ? new URL(relativeUrl, httpUrl).toString() : null;
   }
 
+  async readVisualSource(attachmentId: string, httpUrl: string): Promise<string | null> {
+    const mint = await this.rpc.call("assets.createUrl", {
+      resource: { _tag: "attachment", attachmentId, disposition: "attachment" },
+    });
+    const relativeUrl = text(mint.relativeUrl);
+    if (!relativeUrl) return null;
+    const response = this.options.authorizedFetch
+      ? await this.options.authorizedFetch(relativeUrl)
+      : await fetch(new URL(relativeUrl, httpUrl));
+    if (!response.ok) return null;
+    return await response.text();
+  }
+
   async uploadAttachment(input: Wire, httpUrl: string): Promise<Wire> {
     const bytes = base64Bytes(text(input.data));
     const mimeType = nonEmpty(input.mimeType, "application/octet-stream");

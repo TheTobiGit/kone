@@ -45,6 +45,7 @@ import { dayKey, formatDayDivider } from "~/utils/threadDates";
 import type { ResponseDisplay } from "~/utils/responseDisplay";
 import { STYLE_SPECS, type ConversationStyle } from "~/utils/conversationStyle";
 import { formatFileSize } from "~/utils/formatFile";
+import { attachmentSource } from "~/utils/attachmentSource";
 import AssistantTurnBody from "~/components/conversation/AssistantTurnBody.vue";
 import UserTurn from "~/components/conversation/UserTurn.vue";
 import AgentMessageTurn from "~/components/conversation/AgentMessageTurn.vue";
@@ -1684,7 +1685,7 @@ watch(
             </button>
 
             <img
-              :src="`attachment://${lightbox.attachment.id}`"
+              :src="attachmentSource(lightbox.attachment.id)"
               :alt="lightbox.attachment.name"
               class="lightbox-image"
             />

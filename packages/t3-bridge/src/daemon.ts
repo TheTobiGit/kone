@@ -829,6 +829,14 @@ class KoneT3Backend {
     return relativeUrl ? new URL(relativeUrl, this.options.t3HttpUrl).toString() : null;
   }
 
+  private async readVisualSource(attachmentId: string): Promise<string | null> {
+    const url = await this.attachmentUrl(attachmentId);
+    if (!url) return null;
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    return await response.text();
+  }
+
   private async uploadAttachment(input: Wire): Promise<Wire> {
     const bytes = Buffer.from(text(input.data), "base64");
     const mimeType = nonEmpty(input.mimeType, "application/octet-stream");
@@ -1615,8 +1623,9 @@ class KoneT3Backend {
       case "agent.getAttachmentUrl":
         return await this.attachmentUrl(text(args[0]));
       case "agent.getAttachmentPath":
-      case "agent.readVisualSource":
         return null;
+      case "agent.readVisualSource":
+        return await this.readVisualSource(text(args[0]));
       case "agent.showAttachmentInFolder":
         return false;
       case "agent.queuedTurns":

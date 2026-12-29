@@ -397,7 +397,12 @@ export function createT3KoneAgentApiParts(
       : (attachmentId) => call("agent.getAttachmentUrl", [attachmentId]),
     getAttachmentPath: (attachmentId) => call("agent.getAttachmentPath", [attachmentId]),
     showAttachmentInFolder: (attachmentId) => call("agent.showAttachmentInFolder", [attachmentId]),
-    readVisualSource: (attachmentId) => call("agent.readVisualSource", [attachmentId]),
+    readVisualSource: directBackend && options.serverUrl
+      ? (attachmentId) => directOrDaemon(
+          () => directBackend.readVisualSource(attachmentId, options.serverUrl ?? ""),
+          () => call("agent.readVisualSource", [attachmentId]),
+        )
+      : (attachmentId) => call("agent.readVisualSource", [attachmentId]),
     queuedTurns: directBackend
       ? (threadId) => directOrDaemon(
           () => directBackend.queuedTurns(threadId),

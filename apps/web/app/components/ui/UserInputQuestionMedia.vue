@@ -3,6 +3,7 @@ import { ref } from "vue";
 import type { ChatAttachment, QuestionVisual } from "~/types/desktop";
 import VisualFrame from "~/components/conversation/VisualFrame.vue";
 import VisualImageViewer from "~/components/conversation/VisualImageViewer.vue";
+import { attachmentSource } from "~/utils/attachmentSource";
 
 // What the agent attached to its question: images from its own attachment
 // store, opened large in the shared viewer, and a live visual drawn by the same
@@ -13,10 +14,10 @@ const props = defineProps<{
   visual?: QuestionVisual;
 }>();
 
-const viewedImage = ref<{ src: string; alt: string } | null>(null);
+const viewedImage = ref<{ id: string; alt: string } | null>(null);
 
 function openImage(image: ChatAttachment): void {
-  viewedImage.value = { src: `attachment://${image.id}`, alt: image.name };
+  viewedImage.value = { id: image.id, alt: image.name };
 }
 </script>
 
@@ -31,13 +32,13 @@ function openImage(image: ChatAttachment): void {
       :aria-label="`Preview ${img.name}`"
       @click="openImage(img)"
     >
-      <img :src="`attachment://${img.id}`" :alt="img.name" loading="lazy" />
+      <img :src="attachmentSource(img.id)" :alt="img.name" loading="lazy" />
     </button>
   </div>
   <VisualFrame v-if="props.visual" :visual="props.visual" />
   <VisualImageViewer
     v-if="viewedImage"
-    :src="viewedImage.src"
+    :src="attachmentSource(viewedImage.id)"
     :alt="viewedImage.alt"
     @close="viewedImage = null"
   />

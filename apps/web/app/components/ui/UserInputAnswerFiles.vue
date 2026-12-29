@@ -5,6 +5,7 @@ import { Attachment01Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
 import type { ChatAttachment } from "~/types/desktop";
 import type { UploadingAnswerFile } from "~/composables/useUserInputAttachments";
 import { formatFileSize } from "~/utils/formatFile";
+import { attachmentSource } from "~/utils/attachmentSource";
 
 // The files riding one answer: a quiet paperclip button, its hidden picker, and
 // a wrap of chips — image thumbnails or a file-type badge, the name, and a
@@ -83,7 +84,7 @@ function isImage(att: ChatAttachment): boolean {
         <img
           v-if="isImage(att)"
           class="ask-chip__thumb"
-          :src="`attachment://${att.id}`"
+          :src="attachmentSource(att.id)"
           :alt="att.name"
         />
         <span v-else class="ask-chip__ext">{{ fileExtension(att.name) }}</span>
