@@ -966,6 +966,7 @@ export class T3DirectKoneBackend {
           ordinal: Number(run.ordinal) || 0,
         });
       }
+      this.reconcileStartedRuns(threadId, projection);
       this.emitPendingRuntimeRequests(threadId, projection);
       return;
     }
@@ -1140,6 +1141,24 @@ export class T3DirectKoneBackend {
         ...(text(run.error) ? { message: text(run.error) } : {}),
       });
       this.emit({ ...base, type: "session.state.changed", state: status === "failed" ? "error" : "ready" });
+    }
+  }
+
+  private reconcileStartedRuns(threadId: string, projection: Wire): void {
+    const provider = this.providerForThread(asObject(projection.thread));
+    const source = (asArray(projection.visibleTurnItems).length > 0
+      ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
+      : asArray(projection.turnItems))
+      .sort((left, right) => (Number(left.ordinal) || 0) - (Number(right.ordinal) || 0));
+    for (const run of asArray(projection.runs)) {
+      const runId = text(run.id);
+      const status = text(run.status);
+      if (!runId || !this.startedRuns.has(runId) || this.settledRuns.has(runId)) continue;
+      if (status !== "completed" && status !== "failed" && status !== "interrupted" && status !== "cancelled" && status !== "rolled_back") continue;
+      for (const item of source.filter((candidate) => text(candidate.runId) === runId)) {
+        this.handleTurnItem(threadId, item, provider);
+      }
+      this.handleRunEvent(threadId, run, provider);
     }
   }
 
