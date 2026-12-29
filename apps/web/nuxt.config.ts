@@ -96,6 +96,9 @@ export default defineNuxtConfig({
       t3BridgeUrl: process.env.KONE_T3_BRIDGE_URL ?? "",
       t3BridgeToken: process.env.KONE_BACKEND === "t3" ? process.env.KONE_T3_BRIDGE_TOKEN ?? "" : "",
       t3ServerUrl: process.env.KONE_T3_SERVER_URL ?? "",
+      t3DirectBrokerConfigured:
+        process.env.KONE_BACKEND === "t3" &&
+        Boolean(process.env.KONE_T3_SERVER_URL?.trim() && process.env.KONE_T3_DIRECT_TOKEN?.trim()),
       t3Replay: process.env.KONE_T3_REPLAY === "1",
       t3ProjectAliasesJson: process.env.KONE_T3_PROJECT_ALIASES ?? "",
     },

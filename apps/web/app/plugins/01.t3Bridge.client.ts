@@ -37,7 +37,7 @@ export default defineNuxtPlugin({
         if (!ticket) throw new Error("T3 websocket ticket broker failed");
         return ticket;
       };
-    } else if (!shell) {
+    } else if (!shell && config.public.t3DirectBrokerConfigured) {
       clientOptions.mintTicket = async () => {
         const response = await fetch("/api/kone-t3/websocket-ticket", { method: "POST" });
         if (!response.ok) throw new Error(`T3 websocket ticket broker failed (${response.status})`);
