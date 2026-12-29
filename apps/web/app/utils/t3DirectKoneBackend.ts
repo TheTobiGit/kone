@@ -756,6 +756,108 @@ export class T3DirectKoneBackend {
     };
   }
 
+  async createHandoff(input: Wire): Promise<Wire> {
+    const threadId = text(input.threadId);
+    const sourceThreadId = text(input.sourceThreadId);
+    const target = asObject(input.target);
+    if (!text(input.requestId) || !threadId || !sourceThreadId || !text(target.provider)) {
+      throw new Error("create-handoff requires requestId, threadId, sourceThreadId and target provider");
+    }
+    const source = await this.maybeProjection(sourceThreadId);
+    if (!source) throw new Error(`Handoff source thread not found: ${sourceThreadId}`);
+    const existingTarget = await this.maybeProjection(threadId);
+    if (existingTarget) {
+      return {
+        requestId: text(input.requestId),
+        threadId,
+        sourceThreadId,
+        provider: this.providerForThread(asObject(existingTarget.thread)),
+        ...(text(existingTarget.thread?.modelSelection?.model) ? { model: text(existingTarget.thread.modelSelection.model) } : {}),
+        status: "exists",
+      };
+    }
+
+    const sourceThread = asObject(source.thread);
+    const sourceProvider = this.providerForThread(sourceThread);
+    const provider = text(target.provider) as ProviderKind;
+    const inheritedModel = provider === sourceProvider ? text(sourceThread.modelSelection?.model) : "";
+    const model = text(target.model) || inheritedModel;
+    let sourcePoint: Wire = { type: "latest_stable" };
+    if (text(input.kind) === "branch") {
+      const throughBlockId = text(input.throughBlockId);
+      const run = asArray(source.runs).find((candidate) => text(candidate.userMessageId) === throughBlockId);
+      if (!run) throw new Error(`Branch source block not found: ${throughBlockId}`);
+      sourcePoint = { type: "run", runId: text(run.id) };
+    }
+    const projectPath = this.projectPathFor(sourceThread.projectId);
+    const session: SessionRecord = {
+      threadId,
+      provider,
+      cwd: projectPath || "/",
+      ...(model ? { model } : {}),
+      ...(text(target.mode) ? { mode: text(target.mode) } : {}),
+      ...(text(target.effort) ? { effort: text(target.effort) } : {}),
+    };
+    this.sessions.set(threadId, session);
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "thread.fork",
+      commandId: text(input.requestId),
+      createdBy: "user",
+      creationSource: "web",
+      sourceThreadId,
+      targetThreadId: threadId,
+      sourcePoint,
+      title: text(input.title) || text(sourceThread.title) || "Conversation",
+    });
+    const selection = this.modelSelection(session, { provider, model, effort: text(target.effort) });
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "thread.model-selection.set",
+      commandId: uuid(),
+      threadId,
+      modelSelection: selection,
+    });
+    if (text(target.mode)) {
+      await this.rpc.call("orchestration.dispatchCommand", {
+        type: "thread.runtime-mode.set",
+        commandId: uuid(),
+        threadId,
+        runtimeMode: this.runtimeMode(target.mode),
+      });
+    }
+    this.emit({
+      ...this.baseEvent(threadId, provider),
+      type: "thread.handoff-created",
+      sourceThreadId,
+      requestId: text(input.requestId),
+    });
+    return {
+      requestId: text(input.requestId),
+      threadId,
+      sourceThreadId,
+      provider,
+      ...(text(selection.model) ? { model: text(selection.model) } : {}),
+      status: "created",
+    };
+  }
+
+  async continuationsFromSource(sourceThreadId: string): Promise<Wire[]> {
+    return this.rpc.call("orchestration.getThreadFamily", { threadId: sourceThreadId }).then((family) =>
+      asArray(family.threads)
+        .filter((thread) =>
+          text(thread.lineage?.relationshipToParent) === "fork"
+          && text(thread.lineage?.parentThreadId) === sourceThreadId
+          && thread.lineage?.sideChat !== true)
+        .sort((left, right) => isoMs(left.createdAt) - isoMs(right.createdAt))
+        .map((thread) => ({
+          kind: "handoff",
+          threadId: text(thread.id),
+          provider: this.providerForThread(thread),
+          ...(text(thread.modelSelection?.model) ? { model: text(thread.modelSelection.model) } : {}),
+          ...(text(thread.title) ? { title: text(thread.title) } : {}),
+          handedAt: isoMs(thread.createdAt),
+        })));
+  }
+
   async compactThread(threadId: string): Promise<Wire> {
     if (this.compactingThreads.has(threadId)) {
       throw new Error(`Context compaction is already in progress for thread ${threadId}.`);
@@ -949,6 +1051,7 @@ export class T3DirectKoneBackend {
     const selection = this.selectionFromT3(thread);
     const lineage = asObject(thread.lineage);
     const sideChat = lineage.sideChat === true && text(lineage.parentThreadId);
+    const continuation = !sideChat && text(lineage.relationshipToParent) === "fork" && text(lineage.parentThreadId);
     return {
       threadId: text(thread.id),
       projectPath: this.koneProjectPath(projectPath),
@@ -981,6 +1084,16 @@ export class T3DirectKoneBackend {
           parentThreadId: null,
           relationshipToParent: "side_chat",
           rootThreadId: text(thread.id),
+        },
+      } : {}),
+      ...(continuation ? {
+        sourceThreadId: text(lineage.parentThreadId),
+        forkContext: {
+          sourceThreadId: text(lineage.parentThreadId),
+          forkPointBlockId: null,
+          importedAt: isoMs(thread.createdAt),
+          bootstrapStatus: "completed",
+          forkKind: "handoff",
         },
       } : {}),
     };
