@@ -515,6 +515,68 @@ export class T3DirectKoneBackend {
     return session;
   }
 
+  async linkThreadPullRequest(threadId: string, link: Wire): Promise<Wire> {
+    const projection = await this.maybeProjection(threadId);
+    if (!projection) return { ok: false, reason: "unknown" };
+    const url = text(link.url);
+    const parsed = url.match(/(?:github\.com|gitlab\.com)[/:]([^/:]+\/[^/]+?)(?:\.git)?\/(?:pull|merge_requests)\/(\d+)/i);
+    const repository = text(link.repository) || text(parsed?.[1]);
+    const number = Number(link.number) || Number(parsed?.[2]) || 0;
+    if (!repository || !Number.isInteger(number) || number <= 0 || !url) return { ok: false, reason: "invalid" };
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "thread.metadata.update",
+      commandId: uuid(),
+      threadId,
+      linkedPullRequest: {
+        projectId: text(projection.thread?.projectId),
+        repository,
+        number,
+        url,
+      },
+    });
+    return {
+      ok: true,
+      link: {
+        repository,
+        number,
+        url,
+        state: text(link.state, "unknown"),
+        checkedAt: typeof link.checkedAt === "number" ? link.checkedAt : null,
+        mergedAt: typeof link.mergedAt === "number" ? link.mergedAt : null,
+      },
+    };
+  }
+
+  async unlinkThreadPullRequest(threadId: string): Promise<boolean> {
+    const projection = await this.maybeProjection(threadId);
+    if (!projection?.thread?.linkedPullRequest) return false;
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "thread.metadata.update",
+      commandId: uuid(),
+      threadId,
+      linkedPullRequest: null,
+    });
+    return true;
+  }
+
+  async threadPullRequestLink(threadId: string): Promise<Wire | null> {
+    const projection = await this.maybeProjection(threadId);
+    const linked = asObject(projection?.thread?.linkedPullRequest);
+    if (!text(linked.url)) return null;
+    const detailed = asArray(projection?.thread?.pullRequests).find((row) =>
+      text(row.repository) === text(linked.repository) && Number(row.number) === Number(linked.number));
+    const snapshot = asObject(detailed?.snapshot);
+    const state = text(snapshot.state, "unknown");
+    return {
+      repository: text(linked.repository),
+      number: Number(linked.number) || 0,
+      url: text(linked.url),
+      state: state === "open" || state === "merged" || state === "closed" ? state : "unknown",
+      checkedAt: snapshot.syncedAt ? isoMs(snapshot.syncedAt) : null,
+      mergedAt: snapshot.mergedAt ? isoMs(snapshot.mergedAt) : null,
+    };
+  }
+
   async setThreadSelection(threadId: string, input: Wire): Promise<void> {
     await this.config();
     const projection = await this.maybeProjection(threadId);

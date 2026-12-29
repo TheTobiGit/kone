@@ -680,6 +680,68 @@ class KoneT3Backend {
     return session;
   }
 
+  private async linkThreadPullRequest(threadId: string, link: Wire): Promise<Wire> {
+    const projection = await this.maybeProjection(threadId);
+    if (!projection) return { ok: false, reason: "unknown" };
+    const url = text(link.url);
+    const parsed = url.match(/(?:github\.com|gitlab\.com)[/:]([^/:]+\/[^/]+?)(?:\.git)?\/(?:pull|merge_requests)\/(\d+)/i);
+    const repository = text(link.repository) || text(parsed?.[1]);
+    const number = Number(link.number) || Number(parsed?.[2]) || 0;
+    if (!repository || !Number.isInteger(number) || number <= 0 || !url) return { ok: false, reason: "invalid" };
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "thread.metadata.update",
+      commandId: randomUUID(),
+      threadId,
+      linkedPullRequest: {
+        projectId: text(projection.thread?.projectId),
+        repository,
+        number,
+        url,
+      },
+    });
+    return {
+      ok: true,
+      link: {
+        repository,
+        number,
+        url,
+        state: text(link.state, "unknown"),
+        checkedAt: typeof link.checkedAt === "number" ? link.checkedAt : null,
+        mergedAt: typeof link.mergedAt === "number" ? link.mergedAt : null,
+      },
+    };
+  }
+
+  private async unlinkThreadPullRequest(threadId: string): Promise<boolean> {
+    const projection = await this.maybeProjection(threadId);
+    if (!projection?.thread?.linkedPullRequest) return false;
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "thread.metadata.update",
+      commandId: randomUUID(),
+      threadId,
+      linkedPullRequest: null,
+    });
+    return true;
+  }
+
+  private async threadPullRequestLink(threadId: string): Promise<Wire | null> {
+    const projection = await this.maybeProjection(threadId);
+    const linked = asObject(projection?.thread?.linkedPullRequest);
+    if (!text(linked.url)) return null;
+    const detailed = asArray(projection?.thread?.pullRequests).find((row) =>
+      text(row.repository) === text(linked.repository) && Number(row.number) === Number(linked.number));
+    const snapshot = asObject(detailed?.snapshot);
+    const state = text(snapshot.state, "unknown");
+    return {
+      repository: text(linked.repository),
+      number: Number(linked.number) || 0,
+      url: text(linked.url),
+      state: state === "open" || state === "merged" || state === "closed" ? state : "unknown",
+      checkedAt: snapshot.syncedAt ? isoMs(snapshot.syncedAt) : null,
+      mergedAt: snapshot.mergedAt ? isoMs(snapshot.mergedAt) : null,
+    };
+  }
+
   private async setThreadSelection(threadId: string, input: Wire): Promise<void> {
     await this.config();
     const projection = await this.maybeProjection(threadId);
@@ -2607,6 +2669,12 @@ class KoneT3Backend {
         return null;
       case "agent.respondUserInput":
         return await this.respondUserInput(text(args[0]), text(args[1]), asObject(args[2]), args[3]);
+      case "agent.linkThreadPullRequest":
+        return await this.linkThreadPullRequest(text(args[0]), asObject(args[1]));
+      case "agent.unlinkThreadPullRequest":
+        return await this.unlinkThreadPullRequest(text(args[0]));
+      case "agent.threadPullRequestLink":
+        return await this.threadPullRequestLink(text(args[0]));
       case "agent.setThreadSelection":
         await this.setThreadSelection(text(args[0]), asObject(args[1]));
         return null;

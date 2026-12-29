@@ -376,6 +376,24 @@ export function createT3KoneAgentApiParts(
           () => call<void>("agent.cancelWorkspace", [threadId]),
         )
       : (threadId) => call("agent.cancelWorkspace", [threadId]),
+    linkThreadPullRequest: directBackend
+      ? (threadId, link) => directOrDaemon(
+          () => directBackend.linkThreadPullRequest(threadId, link),
+          () => call("agent.linkThreadPullRequest", [threadId, link]),
+        )
+      : (threadId, link) => call("agent.linkThreadPullRequest", [threadId, link]),
+    unlinkThreadPullRequest: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.unlinkThreadPullRequest(threadId),
+          () => call("agent.unlinkThreadPullRequest", [threadId]),
+        )
+      : (threadId) => call("agent.unlinkThreadPullRequest", [threadId]),
+    threadPullRequestLink: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.threadPullRequestLink(threadId),
+          () => call("agent.threadPullRequestLink", [threadId]),
+        )
+      : (threadId) => call("agent.threadPullRequestLink", [threadId]),
     setThreadSelection: directBackend
       ? (threadId, selection) => directOrDaemon(
           () => directBackend.setThreadSelection(threadId, selection),
