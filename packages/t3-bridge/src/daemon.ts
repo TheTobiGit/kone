@@ -1140,6 +1140,7 @@ class KoneT3Backend {
       for (const item of asArray(block.items)) {
         const parts = [
           text(item.text),
+          text(item.name),
           text(item.detail),
           ...asArray(item.tasks).map((task) => text(task.content)),
         ].filter(Boolean);
