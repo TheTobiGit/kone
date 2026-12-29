@@ -270,6 +270,16 @@ export function createT3DpopSession(options: { httpBaseUrl: string }): T3DpopSes
 
   const readSession = async (): Promise<StoredSession | undefined> => idbGet<StoredSession>(sessionId);
 
+  let operations: Promise<void> = Promise.resolve();
+  const serialized = <T>(operation: () => Promise<T>): Promise<T> => {
+    const run = operations.then(operation);
+    operations = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+
   const accessToken = async (): Promise<string> => {
     const key = await loadKey();
     const stored = await readSession();
@@ -286,13 +296,12 @@ export function createT3DpopSession(options: { httpBaseUrl: string }): T3DpopSes
     return renewed.accessToken;
   };
 
-  return {
-    hasSession: async () => {
-      const stored = await readSession();
-      return Boolean(stored?.accessToken);
-    },
+  const hasSession = async (): Promise<boolean> => {
+    const stored = await readSession();
+    return Boolean(stored?.accessToken);
+  };
 
-    pair: async (bootstrapCredential: string) => {
+  const pair = async (bootstrapCredential: string): Promise<void> => {
       const credential = pairingCredential(bootstrapCredential);
       if (!credential) throw new Error("T3 pairing credential is empty");
       const key = await loadKey();
@@ -304,9 +313,9 @@ export function createT3DpopSession(options: { httpBaseUrl: string }): T3DpopSes
         includeScopes: true,
       });
       await idbPut(sessionId, session);
-    },
+  };
 
-    mintTicket: async () => {
+  const mintTicket = async (): Promise<T3MintedTicket> => {
       const key = await loadKey();
       const token = await accessToken();
       const ticketUrl = endpoint(baseUrl, "/api/auth/websocket-ticket/rpc");
@@ -340,10 +349,16 @@ export function createT3DpopSession(options: { httpBaseUrl: string }): T3DpopSes
         accessToken: ticket,
       });
       return { ticket, dpopProof: upgradeProof };
-    },
+  };
 
-    clear: async () => {
-      await idbDelete(sessionId);
-    },
+  const clear = async (): Promise<void> => {
+    await idbDelete(sessionId);
+  };
+
+  return {
+    hasSession: () => serialized(hasSession),
+    pair: (bootstrapCredential) => serialized(() => pair(bootstrapCredential)),
+    mintTicket: () => serialized(mintTicket),
+    clear: () => serialized(clear),
   };
 }
