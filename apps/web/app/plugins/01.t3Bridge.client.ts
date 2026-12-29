@@ -78,8 +78,8 @@ export default defineNuxtPlugin({
         close: async () => {},
         setZoom: () => {},
         getState: async () => ({ isMaximized: false, isFullscreen: false }),
-        onState: noop(),
-        onAssistantToggle: noop(),
+        onState: noop,
+        onAssistantToggle: noop,
       },
     };
     // SAFETY: browser-dev has no native shell object; the composed object uses
