@@ -4415,11 +4415,6 @@ export type KoneProjectEntry = {
 
 export type KoneDesktopApi = {
   platform: string;
-  /** Whether the shell holds a server-side credential for the prototype direct
-   *  T3 transport. The renderer never receives that reusable credential. */
-  t3DirectConfigured?: boolean;
-  /** Mints the one-use websocket ticket the direct T3 transport needs. */
-  mintT3WebSocketTicket?: () => Promise<string | null>;
   /** Hands the chosen appearance to the shell so native chrome follows it.
    *  `state` additionally mirrors which theme is painted, the scheme it
    *  resolved to, and the library it was chosen from — none of which the shell

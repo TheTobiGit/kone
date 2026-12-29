@@ -34,22 +34,12 @@ export default defineNuxtPlugin({
     const shell = window.koneDesktop;
     const serverUrl = config.public.t3ServerUrl?.trim() || undefined;
     const dpopSession = serverUrl ? createT3DpopSession({ httpBaseUrl: serverUrl }) : undefined;
-    let brokerMint: (() => Promise<string>) | undefined;
-    if (shell?.t3DirectConfigured && shell.mintT3WebSocketTicket) {
-      brokerMint = async () => {
-        const ticket = await shell.mintT3WebSocketTicket?.();
-        if (!ticket) throw new Error("T3 websocket ticket broker failed");
-        return ticket;
-      };
-    }
     if (dpopSession) {
       clientOptions.mintTicket = async () => {
         if (await dpopSession.hasSession().catch(() => false)) return dpopSession.mintTicket();
-        if (brokerMint) return brokerMint();
         throw new Error("T3 pairing required");
       };
-      clientOptions.directActive = async () =>
-        (await dpopSession.hasSession().catch(() => false)) || brokerMint !== undefined;
+      clientOptions.directActive = async () => await dpopSession.hasSession().catch(() => false);
     }
     if (projectAliases) clientOptions.projectAliases = projectAliases;
     // SAFETY: the dev stand-in exposes only its reach type, while a real shell

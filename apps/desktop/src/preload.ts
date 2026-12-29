@@ -239,11 +239,6 @@ function ensureTerminalEventListening(): void {
 
 const api = {
   platform: process.platform,
-  t3DirectConfigured:
-    process.env.KONE_BACKEND === "t3" &&
-    Boolean(process.env.KONE_T3_SERVER_URL?.trim() && process.env.KONE_T3_DIRECT_TOKEN?.trim()),
-  mintT3WebSocketTicket: (): Promise<string | null> =>
-    ipcRenderer.invoke("t3:websocket-ticket"),
   fs: {
     home: (): Promise<string> => ipcRenderer.invoke("fs:home"),
     listDir: (dir: string): Promise<DirListing> =>
