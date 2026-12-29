@@ -1094,6 +1094,37 @@ class KoneT3Backend {
     return true;
   }
 
+  private async regenerateThreadTitle(threadId: string): Promise<Wire> {
+    const initial = await this.maybeProjection(threadId);
+    if (!initial) return { ok: false, reason: "unknown" };
+    if (initial.thread?.titleRenamed === true) return { ok: false, reason: "manual_title" };
+    if (!asArray(initial.messages).some((message) => text(message.role) === "user")) {
+      return { ok: false, reason: "empty" };
+    }
+    const commandId = randomUUID();
+    const beforeTitle = text(initial.thread?.title);
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "thread.metadata.update",
+      commandId,
+      threadId,
+      regenerateTitle: true,
+    });
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const projection = await this.maybeProjection(threadId);
+      if (!projection) return { ok: false, reason: "unknown" };
+      if (projection.thread?.titleRegeneration) continue;
+      const outcome = asObject(projection.thread?.lastTitleRegeneration);
+      if (text(outcome.requestId) !== commandId || text(outcome.status) === "failed") {
+        return { ok: false, reason: "generation_failed" };
+      }
+      const title = text(projection.thread?.title);
+      return { ok: true, title, changed: title !== beforeTitle && text(outcome.status) === "renamed" };
+    }
+    return { ok: false, reason: "generation_failed" };
+  }
+
   private async handIn(input: Wire): Promise<Wire> {
     const threadId = text(input.threadId);
     const target = asObject(input.target);
@@ -2240,6 +2271,8 @@ class KoneT3Backend {
         return null;
       case "agent.createSideChat":
         return await this.createSideChat(asObject(args[0]));
+      case "agent.regenerateThreadTitle":
+        return await this.regenerateThreadTitle(text(args[0]));
       case "agent.renameThread":
         return await this.renameThread(text(args[0]), text(args[1]));
       case "agent.handIn":

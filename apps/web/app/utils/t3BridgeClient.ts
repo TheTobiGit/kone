@@ -376,6 +376,12 @@ export function createT3KoneAgentApiParts(
           () => call("agent.createHandoff", [input]),
         )
       : (input) => call("agent.createHandoff", [input]),
+    regenerateThreadTitle: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.regenerateThreadTitle(threadId),
+          () => call("agent.regenerateThreadTitle", [threadId]),
+        )
+      : (threadId) => call("agent.regenerateThreadTitle", [threadId]),
     renameThread: directBackend
       ? (threadId, title) => directOrDaemon(
           () => directBackend.renameThread(threadId, title),
