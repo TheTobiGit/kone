@@ -442,6 +442,15 @@ class KoneT3Backend {
     return "full-access";
   }
 
+  private workspaceStrategy(session: SessionRecord): Wire {
+    if (session.workspace?.mode !== "worktree") return { type: "root" };
+    return {
+      type: "worktree",
+      ...(text(session.workspace.branch) ? { branch: text(session.workspace.branch) } : {}),
+      ...(text(session.workspace.base) ? { baseRef: text(session.workspace.base) } : {}),
+    };
+  }
+
   private async startSession(input: Wire): Promise<Wire> {
     await this.config();
     const threadId = nonEmpty(input.threadId, randomUUID());
@@ -540,7 +549,7 @@ class KoneT3Backend {
           modelSelection: selection,
           runtimeMode: this.runtimeMode(input.mode ?? session.mode),
           interactionMode: "default",
-          workspaceStrategy: { type: "root" },
+          workspaceStrategy: this.workspaceStrategy(session),
           initialMessage: {
             messageId,
             text: prompt,
