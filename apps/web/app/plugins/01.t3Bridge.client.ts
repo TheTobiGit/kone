@@ -41,16 +41,6 @@ export default defineNuxtPlugin({
         if (!ticket) throw new Error("T3 websocket ticket broker failed");
         return ticket;
       };
-    } else if (!shell && config.public.t3DirectBrokerConfigured) {
-      brokerMint = async () => {
-        const response = await fetch("/api/kone-t3/websocket-ticket", { method: "POST" });
-        if (!response.ok) throw new Error(`T3 websocket ticket broker failed (${response.status})`);
-        // SAFETY: the local Nitro broker owns this small `{ ticket }` response contract.
-        const body = (await response.json()) as { ticket?: unknown };
-        const ticket = body.ticket?.constructor === String ? String(body.ticket) : "";
-        if (!ticket) throw new Error("T3 websocket ticket broker response was malformed");
-        return ticket;
-      };
     }
     if (dpopSession) {
       const paired = await dpopSession.hasSession().catch(() => false);
