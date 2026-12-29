@@ -841,6 +841,28 @@ class KoneT3Backend {
     });
   }
 
+  private async visitThread(threadId: string, at: number): Promise<void> {
+    const deadline = Date.now() + 2_000;
+    for (;;) {
+      try {
+        await this.dispatchSimple("thread.visit", {
+          threadId,
+          visitedAt: new Date(at || Date.now()).toISOString(),
+          opened: true,
+        });
+        return;
+      } catch (error) {
+        const missing = error instanceof Error && error.message.includes("No orchestration projection exists for thread");
+        if (!missing) throw error;
+        // kone's local history store treats a visit to a not-yet-created thread
+        // as a no-op. T3 launches are eventually visible, so give a brand-new
+        // thread a brief bounded chance to appear before applying that rule.
+        if (Date.now() >= deadline) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+  }
+
   private threadMeta(threadId: string): Wire {
     return this.shellThreads.get(threadId) ?? {};
   }
@@ -1394,7 +1416,7 @@ class KoneT3Backend {
         await this.dispatchSimple(args[1] === true ? "thread.settle" : "thread.unsettle", { threadId: text(args[0]), ...(args[1] === false ? { reason: "user" } : {}) });
         return null;
       case "agent.history.setVisited":
-        await this.dispatchSimple("thread.visit", { threadId: text(args[0]), visitedAt: new Date(Number(args[1]) || Date.now()).toISOString(), opened: true });
+        await this.visitThread(text(args[0]), Number(args[1]) || Date.now());
         return null;
       default:
         throw new Error(`Unknown T3 bridge method ${method}`);
