@@ -118,10 +118,15 @@ export function t3CompactionRecords(projection: Wire): Wire[] {
 }
 
 export function t3ProjectionBlocks(projection: Wire): Wire[] {
-  const source = asArray(projection.visibleTurnItems).length > 0
-    ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
+  const visible = asArray(projection.visibleTurnItems);
+  const source = visible.length > 0
+    ? [...visible]
+      .sort((a, b) => (Number(a.position) || 0) - (Number(b.position) || 0))
+      .map((row) => row.item ?? row)
     : asArray(projection.turnItems);
-  const items = [...source].sort((a, b) => (Number(a.ordinal) || 0) - (Number(b.ordinal) || 0));
+  const items = visible.length > 0
+    ? source
+    : [...source].sort((a, b) => (Number(a.ordinal) || 0) - (Number(b.ordinal) || 0));
   const runs = new Map(asArray(projection.runs).map((run) => [text(run.id), run]));
   const blocks: Wire[] = [];
   const assistantByRun = new Map<string, Wire>();
@@ -150,13 +155,15 @@ export function t3ProjectionBlocks(projection: Wire): Wire[] {
         role: "assistant",
         turnId: runId,
         items: [],
-        state: runStatus === "completed"
+        state: !run
           ? "completed"
-          : runStatus === "failed" || runStatus === "cancelled" || runStatus === "rolled_back"
-            ? "failed"
-            : runStatus === "interrupted"
-              ? "interrupted"
-              : "running",
+          : runStatus === "completed"
+            ? "completed"
+            : runStatus === "failed" || runStatus === "cancelled" || runStatus === "rolled_back"
+              ? "failed"
+              : runStatus === "interrupted"
+                ? "interrupted"
+                : "running",
         at: isoMs(run?.requestedAt ?? item.startedAt ?? item.updatedAt),
         ...(run?.completedAt ? { endedAt: isoMs(run.completedAt) } : {}),
       };
