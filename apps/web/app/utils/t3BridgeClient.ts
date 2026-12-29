@@ -368,7 +368,36 @@ export function createT3KoneAgentApiParts(
     getAttachmentPath: (attachmentId) => call("agent.getAttachmentPath", [attachmentId]),
     showAttachmentInFolder: (attachmentId) => call("agent.showAttachmentInFolder", [attachmentId]),
     readVisualSource: (attachmentId) => call("agent.readVisualSource", [attachmentId]),
-    queuedTurns: (threadId) => call("agent.queuedTurns", [threadId]),
+    queuedTurns: directBackend
+      ? (threadId) => directOrDaemon(
+          () => directBackend.queuedTurns(threadId),
+          () => call("agent.queuedTurns", [threadId]),
+        )
+      : (threadId) => call("agent.queuedTurns", [threadId]),
+    cancelQueuedTurn: directBackend
+      ? (threadId, queueId) => directOrDaemon(
+          () => directBackend.cancelQueuedTurn(threadId, queueId),
+          () => call("agent.cancelQueuedTurn", [threadId, queueId]),
+        )
+      : (threadId, queueId) => call("agent.cancelQueuedTurn", [threadId, queueId]),
+    reorderQueuedTurns: directBackend
+      ? (threadId, queueIds) => directOrDaemon(
+          () => directBackend.reorderQueuedTurns(threadId, queueIds),
+          () => call("agent.reorderQueuedTurns", [threadId, queueIds]),
+        )
+      : (threadId, queueIds) => call("agent.reorderQueuedTurns", [threadId, queueIds]),
+    editQueuedTurn: directBackend
+      ? (threadId, queueId, patch) => directOrDaemon(
+          () => directBackend.editQueuedTurn(threadId, queueId, patch),
+          () => call("agent.editQueuedTurn", [threadId, queueId, patch]),
+        )
+      : (threadId, queueId, patch) => call("agent.editQueuedTurn", [threadId, queueId, patch]),
+    sendQueuedTurnNow: directBackend
+      ? (threadId, queueId) => directOrDaemon(
+          () => directBackend.sendQueuedTurnNow(threadId, queueId),
+          () => call("agent.sendQueuedTurnNow", [threadId, queueId]),
+        )
+      : (threadId, queueId) => call("agent.sendQueuedTurnNow", [threadId, queueId]),
     spawnChildren: (threadId) => call("agent.spawnChildren", [threadId]),
     spawnChildrenPage: (threadId, options) => call("agent.spawnChildrenPage", [threadId, options]),
     onEvent: subscribeEvents,

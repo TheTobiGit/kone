@@ -13,6 +13,8 @@ import {
   type T3BridgeProviderKind as ProviderKind,
 } from "@kone/t3-client/providerSurface";
 import { t3InternalPreparationItem, t3ItemStatus, t3ProjectionBlocks, t3RuntimeItem } from "@kone/t3-client/threadSurface";
+import { t3QueuedTurnRows } from "@kone/t3-client/queueSurface";
+
 
 type Wire = any;
 
@@ -235,8 +237,10 @@ class KoneT3Backend {
   private readonly projectsByRoot = new Map<string, Wire>();
   private readonly shellThreads = new Map<string, Wire>();
   private readonly sessions = new Map<string, SessionRecord>();
+  private readonly threadMessages = new Map<string, Map<string, Wire>>();
   private readonly subscribedThreads = new Set<string>();
   private readonly runStates = new Map<string, Map<string, string>>();
+  private readonly runOrdering = new Map<string, Map<string, { position: number; ordinal: number }>>();
   private readonly startedRuns = new Set<string>();
   private readonly settledRuns = new Set<string>();
   private readonly emittedApprovals = new Set<string>();
@@ -370,7 +374,21 @@ class KoneT3Backend {
   }
 
   private async projection(threadId: string): Promise<Wire> {
-    return await this.rpc.call("orchestration.getThreadProjection", { threadId });
+    const projection = await this.rpc.call("orchestration.getThreadProjection", { threadId });
+    const messages = this.messageMap(threadId);
+    for (const message of asArray(projection.messages)) {
+      if (text(message.id)) messages.set(text(message.id), message);
+    }
+    return projection;
+  }
+
+  private messageMap(threadId: string): Map<string, Wire> {
+    let messages = this.threadMessages.get(threadId);
+    if (!messages) {
+      messages = new Map();
+      this.threadMessages.set(threadId, messages);
+    }
+    return messages;
   }
 
   private async maybeProjection(threadId: string): Promise<Wire | null> {
@@ -965,6 +983,99 @@ class KoneT3Backend {
     };
   }
 
+
+  async queuedTurns(threadId: string): Promise<Wire[]> {
+    return t3QueuedTurnRows(await this.projection(threadId));
+  }
+
+  private async queuedRun(threadId: string, queueId: string): Promise<Wire | undefined> {
+    const projection = await this.projection(threadId);
+    return asArray(projection.runs).find((run) => text(run.id) === queueId && text(run.status) === "queued");
+  }
+
+  async cancelQueuedTurn(threadId: string, queueId: string): Promise<boolean> {
+    if (!await this.queuedRun(threadId, queueId)) return false;
+    await this.dispatchSimple("queued-run.cancel", { threadId, runId: queueId });
+    return true;
+  }
+
+  async reorderQueuedTurns(threadId: string, queueIds: string[]): Promise<boolean> {
+    const rows = await this.queuedTurns(threadId);
+    const active = new Set(rows.map((row) => text(row.queueId)));
+    const seen = new Set<string>();
+    const head: string[] = [];
+    for (const queueId of queueIds) {
+      if (!active.has(queueId) || seen.has(queueId)) continue;
+      seen.add(queueId);
+      head.push(queueId);
+    }
+    if (head.length === 0) return false;
+    const finalOrder = [...head, ...rows.map((row) => text(row.queueId)).filter((queueId) => !seen.has(queueId))];
+    for (let index = finalOrder.length - 1; index >= 0; index -= 1) {
+      await this.dispatchSimple("queued-run.reorder", {
+        threadId,
+        runId: finalOrder[index],
+        beforeRunId: finalOrder[index + 1] ?? null,
+      });
+    }
+    return true;
+  }
+
+  async editQueuedTurn(threadId: string, queueId: string, patch: Wire): Promise<boolean> {
+    const run = await this.queuedRun(threadId, queueId);
+    if (!run) return false;
+    const payload: Wire = {
+      threadId,
+      runId: queueId,
+      text: text(patch.input),
+    };
+    if (patch.attachments !== undefined) payload.attachments = asArray(patch.attachments);
+    const touchesSelection = patch.model !== undefined || patch.effort !== undefined
+      || patch.serviceTier !== undefined || patch.contextWindow !== undefined;
+    if (touchesSelection) {
+      const options = asArray(run.modelSelection?.options).filter((option) => {
+        const id = text(option.id);
+        if ((id === "effort" || id === "reasoningEffort") && patch.effort !== undefined) return false;
+        if (id === "serviceTier" && patch.serviceTier !== undefined) return false;
+        if (id === "contextWindow" && patch.contextWindow !== undefined) return false;
+        return true;
+      });
+      const addOption = (id: string, value: unknown): void => {
+        if (typeof value === "string" && value) options.push({ id, value });
+      };
+      addOption("effort", patch.effort);
+      addOption("serviceTier", patch.serviceTier);
+      addOption("contextWindow", patch.contextWindow);
+      const model = typeof patch.model === "string" && patch.model ? patch.model : text(run.modelSelection?.model);
+      if (model) {
+        payload.modelSelection = {
+          instanceId: text(run.modelSelection?.instanceId, text(run.providerInstanceId)),
+          model,
+          options,
+        };
+      }
+    }
+    await this.dispatchSimple("queued-run.edit", payload);
+    return true;
+  }
+
+  async sendQueuedTurnNow(threadId: string, queueId: string): Promise<boolean> {
+    const projection = await this.projection(threadId);
+    const queued = asArray(projection.runs).find((run) => text(run.id) === queueId && text(run.status) === "queued");
+    if (!queued) return false;
+    const active = asArray(projection.runs).find((run) => LIVE_RUN_STATUSES.has(text(run.status)));
+    if (active) {
+      await this.dispatchSimple("queued-message.promote-to-steer", {
+        threadId,
+        queuedRunId: queueId,
+        targetRunId: text(active.id),
+      });
+    } else {
+      await this.dispatchSimple("queued-run.start", { threadId, runId: queueId });
+    }
+    return true;
+  }
+
   private itemAskKind(item: Wire): string {
     const kind = text(item.requestKind);
     if (kind === "command" || kind === "file-read" || kind === "file-change" || kind === "permission") return kind;
@@ -994,6 +1105,10 @@ class KoneT3Backend {
     if (value?.kind === "snapshot") {
       const projection = asObject(value.projection);
       this.upsertThread(asObject(projection.thread));
+      const messages = this.messageMap(threadId);
+      for (const message of asArray(projection.messages)) {
+        if (text(message.id)) messages.set(text(message.id), message);
+      }
       this.emitPendingRuntimeRequests(threadId, projection);
       return;
     }
@@ -1007,6 +1122,11 @@ class KoneT3Backend {
       const provider = this.providerForThread({ providerInstanceId: payload.providerInstanceId ?? this.threadMeta(threadId).providerInstanceId });
       if (type === "run.created" || type === "run.updated") {
         this.handleRunEvent(threadId, payload, provider);
+        return;
+      }
+      if (type === "message.updated") {
+        if (text(payload.id)) this.messageMap(threadId).set(text(payload.id), payload);
+        this.handleQueuedMessageUpdate(threadId, payload, provider);
         return;
       }
       if (type === "turn-item.updated") {
@@ -1056,6 +1176,49 @@ class KoneT3Backend {
     return map;
   }
 
+  private orderingMap(threadId: string): Map<string, { position: number; ordinal: number }> {
+    let ordering = this.runOrdering.get(threadId);
+    if (!ordering) {
+      ordering = new Map();
+      this.runOrdering.set(threadId, ordering);
+    }
+    return ordering;
+  }
+
+  private queuedOrder(threadId: string): string[] {
+    const states = this.runMap(threadId);
+    return [...states.entries()]
+      .filter(([, status]) => status === "queued")
+      .sort(([leftId], [rightId]) => {
+        const left = this.orderingMap(threadId).get(leftId);
+        const right = this.orderingMap(threadId).get(rightId);
+        return (left?.position ?? left?.ordinal ?? 0) - (right?.position ?? right?.ordinal ?? 0)
+          || (left?.ordinal ?? 0) - (right?.ordinal ?? 0);
+      })
+      .map(([runId]) => runId);
+  }
+
+  private queuedRow(threadId: string, run: Wire): Wire | undefined {
+    const message = this.messageMap(threadId).get(text(run.userMessageId));
+    return t3QueuedTurnRows({ runs: [run], messages: message ? [message] : [] })[0];
+  }
+
+  private handleQueuedMessageUpdate(threadId: string, message: Wire, provider: ProviderKind): void {
+    const runId = text(message.runId);
+    if (!runId || this.runMap(threadId).get(runId) !== "queued") return;
+    const row = this.queuedRow(threadId, { id: runId, threadId, userMessageId: text(message.id), status: "queued" });
+    if (!row?.input) return;
+    this.emitEvent({
+      ...this.baseEvent(threadId, provider),
+      type: "turn.queued-updated",
+      queueId: runId,
+      state: "queued",
+      attemptCount: 0,
+      input: row.input,
+      ...(row.attachments ? { attachments: row.attachments } : {}),
+    });
+  }
+
   private handleRunEvent(threadId: string, run: Wire, provider: ProviderKind): void {
     const runId = text(run.id);
     if (!runId) return;
@@ -1063,21 +1226,38 @@ class KoneT3Backend {
     const previous = states.get(runId);
     const status = text(run.status);
     states.set(runId, status);
+    this.orderingMap(threadId).set(runId, {
+      position: Number(run.queuePosition) || 0,
+      ordinal: Number(run.ordinal) || 0,
+    });
     const base = this.baseEvent(threadId, provider);
     if (status === "queued" && previous !== "queued") {
+      const row = this.queuedRow(threadId, run);
       this.emitEvent({
         ...base,
         type: "turn.queued",
         queueId: runId,
         userBlockId: text(run.userMessageId, runId),
-        dispatchMode: "queue",
-        position: 1,
-        order: [runId],
+        dispatchMode: run.steerWhenReadyRunId ? "steer" : "queue",
+        position: Math.max(1, this.queuedOrder(threadId).indexOf(runId) + 1),
+        ...(row?.sender ? { sender: row.sender } : {}),
+        ...(row?.input ? { input: row.input } : {}),
+        ...(row?.attachments ? { attachmentsJson: JSON.stringify(row.attachments) } : {}),
+        ...(row?.model ? { model: row.model } : {}),
+        ...(row?.effort ? { effort: row.effort } : {}),
+        order: this.queuedOrder(threadId),
       });
       return;
     }
+    if (previous === "queued" && status === "queued") {
+      this.emitEvent({ ...base, type: "turn.queued-reordered", queueIds: this.queuedOrder(threadId) });
+    }
     if (previous === "queued" && status !== "queued") {
-      this.emitEvent({ ...base, type: "turn.promoted", queueId: runId, turnId: runId });
+      if (status === "cancelled") {
+        this.emitEvent({ ...base, type: "turn.queued-cancelled", queueId: runId, reason: "user" });
+      } else {
+        this.emitEvent({ ...base, type: "turn.promoted", queueId: runId, turnId: runId });
+      }
     }
     if (LIVE_RUN_STATUSES.has(status) && !this.startedRuns.has(runId)) {
       this.startedRuns.add(runId);
@@ -1242,7 +1422,15 @@ class KoneT3Backend {
       case "agent.showAttachmentInFolder":
         return false;
       case "agent.queuedTurns":
-        return [];
+        return await this.queuedTurns(text(args[0]));
+      case "agent.cancelQueuedTurn":
+        return await this.cancelQueuedTurn(text(args[0]), text(args[1]));
+      case "agent.reorderQueuedTurns":
+        return await this.reorderQueuedTurns(text(args[0]), asArray(args[1]).map((value) => text(value)));
+      case "agent.editQueuedTurn":
+        return await this.editQueuedTurn(text(args[0]), text(args[1]), asObject(args[2]));
+      case "agent.sendQueuedTurnNow":
+        return await this.sendQueuedTurnNow(text(args[0]), text(args[1]));
       case "agent.spawnChildren":
         return [];
       case "agent.spawnChildrenPage":

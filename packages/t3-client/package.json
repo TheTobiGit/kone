@@ -11,6 +11,10 @@
     "./threadSurface": {
       "types": "./src/threadSurface.ts",
       "default": "./src/threadSurface.ts"
+    },
+    "./queueSurface": {
+      "types": "./src/queueSurface.ts",
+      "default": "./src/queueSurface.ts"
     }
   },
   "scripts": {
