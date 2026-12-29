@@ -12,7 +12,7 @@ import {
   t3ReasoningDescriptor,
   type T3BridgeProviderKind as ProviderKind,
 } from "@kone/t3-client/providerSurface";
-import { t3CompactionRecords, t3InternalPreparationItem, t3ItemStatus, t3ProjectionBlocks, t3RuntimeItem } from "@kone/t3-client/threadSurface";
+import { t3CompactionRecords, t3InternalPreparationItem, t3ItemStatus, t3ProjectionBlocks, t3RuntimeItem, t3SubagentSnapshot } from "@kone/t3-client/threadSurface";
 import { t3QueuedTurnRows } from "@kone/t3-client/queueSurface";
 import { t3TurnTraces } from "@kone/t3-client/traceSurface";
 import { t3WorkspaceStep, t3WorktreeSetupSnapshot } from "@kone/t3-client/worktreeSurface";
@@ -260,6 +260,8 @@ class KoneT3Backend {
   private readonly settledRuns = new Set<string>();
   private readonly emittedApprovals = new Set<string>();
   private readonly emittedUserInputs = new Set<string>();
+  private readonly announcedSubagents = new Set<string>();
+  private readonly subagentParentItems = new Map<string, Map<string, string>>();
   private readonly cancellingWorkspaces = new Set<string>();
   private canonicalEventKey: string | undefined;
   private readonly emitEvent: (event: Wire) => void;
@@ -2034,6 +2036,14 @@ class KoneT3Backend {
           ordinal: Number(run.ordinal) || 0,
         });
       }
+      const projectionItems = asArray(projection.visibleTurnItems).length > 0
+        ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
+        : asArray(projection.turnItems);
+      for (const item of projectionItems) {
+        if (text(item.type) === "subagent" && text(item.subagentId) && text(item.id)) {
+          this.subagentParentMap(threadId).set(text(item.subagentId), text(item.id));
+        }
+      }
       this.reconcileStartedRuns(threadId, projection);
       this.emitPendingRuntimeRequests(threadId, projection);
       return;
@@ -2057,6 +2067,10 @@ class KoneT3Backend {
       }
       if (type === "turn-item.updated") {
         this.handleTurnItem(threadId, payload, provider);
+        return;
+      }
+      if (type === "subagent.updated") {
+        this.handleSubagentEvent(threadId, payload, provider);
         return;
       }
       if (type === "runtime-request.updated") {
@@ -2091,6 +2105,15 @@ class KoneT3Backend {
     } finally {
       this.canonicalEventKey = previousKey;
     }
+  }
+
+  private subagentParentMap(threadId: string): Map<string, string> {
+    let map = this.subagentParentItems.get(threadId);
+    if (!map) {
+      map = new Map();
+      this.subagentParentItems.set(threadId, map);
+    }
+    return map;
   }
 
   private runMap(threadId: string): Map<string, string> {
@@ -2306,14 +2329,37 @@ class KoneT3Backend {
       });
       return;
     }
+    if (text(item.type) === "subagent" && text(item.subagentId) && text(item.id)) {
+      this.subagentParentMap(threadId).set(text(item.subagentId), text(item.id));
+    }
     if (t3InternalPreparationItem(item)) return;
     const runtime = t3RuntimeItem(item);
     if (!runtime || !runId) return;
+    const nestedSubagentId = text(item.type) === "subagent" ? "" : text(item.nodeId);
     const status = t3ItemStatus(item.status);
     this.emitEvent({
       ...base,
       type: status === "completed" || status === "failed" ? "item.completed" : item.status === "running" ? "item.updated" : "item.started",
       item: runtime,
+      ...(nestedSubagentId ? { subagentToolUseId: nestedSubagentId } : {}),
+    });
+  }
+
+  private handleSubagentEvent(threadId: string, record: Wire, provider: ProviderKind): void {
+    const subagentId = text(record.subagentId) || text(record.id);
+    const runId = text(record.runId);
+    if (!subagentId || !runId) return;
+    const parentItemId = this.subagentParentMap(threadId).get(subagentId);
+    const snapshot = t3SubagentSnapshot(record, parentItemId);
+    const key = `${threadId}:${subagentId}`;
+    const terminal = snapshot.status === "completed" || snapshot.status === "failed" || snapshot.status === "stopped";
+    const type = terminal ? "subagent.completed" : this.announcedSubagents.has(key) ? "subagent.updated" : "subagent.started";
+    this.announcedSubagents.add(key);
+    this.emitEvent({
+      ...this.baseEvent(threadId, provider),
+      type,
+      turnId: runId,
+      subagent: snapshot,
     });
   }
 

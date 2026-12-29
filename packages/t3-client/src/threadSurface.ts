@@ -28,7 +28,45 @@ export function t3InternalPreparationItem(item: Wire): boolean {
   return label.includes("Preparing workspace") || label.includes("Workspace ready");
 }
 
-export function t3RuntimeItem(item: Wire): Wire | null {
+
+export function t3SubagentSnapshot(record: Wire, parentItemId?: string): Wire {
+  const value = text(record.status);
+  const parked = record.parked === true;
+  const status = value === "completed"
+    ? "completed"
+    : value === "failed"
+      ? "failed"
+      : value === "cancelled" || value === "interrupted"
+        ? "stopped"
+        : value === "running" || value === "waiting" || parked
+          ? "running"
+          : "starting";
+  const startedAt = isoMs(record.startedAt ?? record.updatedAt ?? record.createdAt);
+  const endedAt = record.completedAt ? isoMs(record.completedAt) : undefined;
+  return {
+    toolUseId: text(record.subagentId) || text(record.id),
+    ...(text(record.nativeTaskRef?.nativeId) || text(record.childThreadId)
+      ? { taskId: text(record.nativeTaskRef?.nativeId) || text(record.childThreadId) }
+      : {}),
+    ...(parentItemId ? { parentItemId } : {}),
+    ...(text(record.driver) ? { agentType: text(record.driver) } : {}),
+    ...(text(record.title) ? { description: text(record.title) } : {}),
+    ...(text(record.prompt) ? { prompt: text(record.prompt) } : {}),
+    ...(text(record.model) || text(record.modelSelection?.model)
+      ? { model: text(record.model) || text(record.modelSelection.model) }
+      : {}),
+    status,
+    ...(text(record.result) ? { summary: text(record.result) } : {}),
+    ...(text(record.progress) ? { lastToolName: text(record.progress) } : {}),
+    ...(typeof record.workflow?.totalTokens === "number" ? { tokens: record.workflow.totalTokens } : {}),
+    ...(typeof record.workflow?.toolCalls === "number" ? { toolUses: record.workflow.toolCalls } : {}),
+    startedAt,
+    ...(endedAt ? { endedAt } : {}),
+    ...(endedAt ? { durationMs: Math.max(0, endedAt - startedAt) } : {}),
+  };
+}
+
+export function t3RuntimeItem(item: Wire, subagent?: Wire): Wire | null {
   const status = t3ItemStatus(item.status);
   const base = { itemId: text(item.id), status };
   switch (text(item.type)) {
@@ -92,6 +130,17 @@ export function t3RuntimeItem(item: Wire): Wire | null {
         text: text(item.pattern) || text(item.title) || "File search",
         detail: asArray(item.results).map((result) => text(result.fileName)).join("\n"),
       };
+    case "subagent": {
+      const snapshot = t3SubagentSnapshot(subagent ?? { ...item, id: text(item.subagentId, text(item.id)) }, base.itemId);
+      return {
+        ...base,
+        kind: "tool_call",
+        name: "agent",
+        text: text(item.title) || text(item.prompt) || "Subagent",
+        detail: text(item.result) || text(item.progress),
+        subagent: { ...snapshot, items: [] },
+      };
+    }
     case "system_notice":
       return { ...base, kind: "assistant_text", text: text(item.message) };
     case "error":
@@ -128,6 +177,14 @@ export function t3ProjectionBlocks(projection: Wire): Wire[] {
     ? source
     : [...source].sort((a, b) => (Number(a.ordinal) || 0) - (Number(b.ordinal) || 0));
   const runs = new Map(asArray(projection.runs).map((run) => [text(run.id), run]));
+  const subagentRecords = new Map(
+    asArray(projection.subagents).map((subagent) => [text(subagent.id), subagent]),
+  );
+  const subagentParentItems = new Map(
+    items
+      .filter((item) => text(item.type) === "subagent")
+      .map((item) => [text(item.subagentId) || text(item.id), text(item.id)]),
+  );
   const blocks: Wire[] = [];
   const assistantByRun = new Map<string, Wire>();
   for (const item of items) {
@@ -143,7 +200,13 @@ export function t3ProjectionBlocks(projection: Wire): Wire[] {
       continue;
     }
     if (t3InternalPreparationItem(item)) continue;
-    const runtime = t3RuntimeItem(item);
+    const nestedParentItemId = text(item.type) === "subagent"
+      ? ""
+      : subagentParentItems.get(text(item.nodeId)) ?? "";
+    const runtime = t3RuntimeItem(
+      item,
+      text(item.type) === "subagent" ? subagentRecords.get(text(item.subagentId)) : undefined,
+    );
     if (!runtime) continue;
     const runId = text(item.runId, "unknown");
     let block = assistantByRun.get(runId);
@@ -169,6 +232,15 @@ export function t3ProjectionBlocks(projection: Wire): Wire[] {
       };
       assistantByRun.set(runId, block);
       blocks.push(block);
+    }
+    if (nestedParentItemId) {
+      const parent = block.items.find((existing: Wire) => existing.itemId === nestedParentItemId);
+      if (parent?.subagent) {
+        if (!parent.subagent.items.some((existing: Wire) => existing.itemId === runtime.itemId)) {
+          parent.subagent.items.push(runtime);
+        }
+        continue;
+      }
     }
     if (!block.items.some((existing: Wire) => existing.itemId === runtime.itemId)) block.items.push(runtime);
   }
