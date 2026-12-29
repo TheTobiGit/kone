@@ -705,6 +705,9 @@ export class T3DirectKoneBackend {
             if (status === "failed" || failure) {
               throw new Error(text(failure?.failure?.message, "Context compaction failed."));
             }
+            if (status !== "completed") {
+              throw new Error("Context compaction was interrupted before it finished.");
+            }
             return { threadId, provider: session?.provider ?? "codex", native: false };
           }
         }
