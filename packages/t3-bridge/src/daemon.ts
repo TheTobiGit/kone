@@ -3,6 +3,10 @@
 // independently, and this daemon validates the fields it consumes as it reads them.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import { Database } from "bun:sqlite";
 import {
@@ -1646,6 +1650,70 @@ class KoneT3Backend {
     return relativeUrl ? new URL(relativeUrl, this.options.t3HttpUrl).toString() : null;
   }
 
+  private attachmentCacheDir(): string {
+    return path.join(homedir(), ".cache", "kone", "t3-attachments");
+  }
+
+  private attachmentCachePrefix(attachmentId: string): string {
+    return attachmentId.replace(/[^a-zA-Z0-9._-]/g, "_") + ".";
+  }
+
+  private attachmentExtension(mimeType: string): string {
+    if (mimeType === "image/png") return "png";
+    if (mimeType === "image/jpeg") return "jpg";
+    if (mimeType === "image/gif") return "gif";
+    if (mimeType === "image/webp") return "webp";
+    if (mimeType === "image/svg+xml") return "svg";
+    if (mimeType === "application/pdf") return "pdf";
+    if (mimeType.startsWith("text/html")) return "html";
+    if (mimeType.startsWith("text/")) return "txt";
+    return "bin";
+  }
+
+  private async cachedAttachmentPath(attachmentId: string): Promise<string | null> {
+    const prefix = this.attachmentCachePrefix(attachmentId);
+    try {
+      const names = await readdir(this.attachmentCacheDir());
+      const name = names.find((candidate) => candidate.startsWith(prefix));
+      return name ? path.join(this.attachmentCacheDir(), name) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async attachmentPath(attachmentId: string): Promise<string | null> {
+    const existing = await this.cachedAttachmentPath(attachmentId);
+    if (existing) return existing;
+    const url = await this.attachmentUrl(attachmentId);
+    if (!url) return null;
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const mimeType = response.headers.get("content-type")?.split(";")[0]?.trim() || "application/octet-stream";
+    const dir = this.attachmentCacheDir();
+    await mkdir(dir, { recursive: true });
+    const filePath = path.join(dir, this.attachmentCachePrefix(attachmentId) + this.attachmentExtension(mimeType));
+    await writeFile(filePath, bytes);
+    return filePath;
+  }
+
+  private async showAttachment(attachmentId: string): Promise<boolean> {
+    const filePath = await this.attachmentPath(attachmentId);
+    if (!filePath) return false;
+    const command = process.platform === "darwin"
+      ? ["open", "-R", filePath]
+      : process.platform === "win32"
+        ? ["explorer", "/select,", filePath]
+        : ["xdg-open", path.dirname(filePath)];
+    try {
+      const child = spawn(command[0]!, command.slice(1), { stdio: "ignore" });
+      child.unref();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private async readVisualSource(attachmentId: string): Promise<string | null> {
     const url = await this.attachmentUrl(attachmentId);
     if (!url) return null;
@@ -2702,11 +2770,11 @@ class KoneT3Backend {
       case "agent.getAttachmentUrl":
         return await this.attachmentUrl(text(args[0]));
       case "agent.getAttachmentPath":
-        return null;
+        return await this.attachmentPath(text(args[0]));
       case "agent.readVisualSource":
         return await this.readVisualSource(text(args[0]));
       case "agent.showAttachmentInFolder":
-        return false;
+        return await this.showAttachment(text(args[0]));
       case "agent.queuedTurns":
         return await this.queuedTurns(text(args[0]));
       case "agent.cancelQueuedTurn":
