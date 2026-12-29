@@ -208,20 +208,7 @@ export function createT3KoneAgentApiParts(
   let unsubscribeDirectEvents: (() => void) | undefined;
   let unsubscribeDaemonEvents: (() => void) | undefined;
   let pairingListenerInstalled = false;
-  const recentEvents = new Map<string, number>();
   const forwardEvent = (event: RuntimeEvent): void => {
-    // During a pairing transition both transitional backends can be subscribed
-    // to the same canonical T3 thread. Their translations are identical except
-    // for the local emission timestamp, so collapse only exact same-moment duplicates.
-    const fingerprint = JSON.stringify({ ...event, at: null });
-    const now = Date.now();
-    if ((recentEvents.get(fingerprint) ?? 0) > now - 250) return;
-    recentEvents.set(fingerprint, now);
-    if (recentEvents.size > 200) {
-      for (const [key, at] of recentEvents) {
-        if (at <= now - 1000) recentEvents.delete(key);
-      }
-    }
     for (const subscriber of eventSubscribers) subscriber(event);
   };
   const syncEventSource = async (): Promise<void> => {
