@@ -292,17 +292,78 @@ class KoneT3Backend {
     return { statuses, models };
   }
 
+  private reasoningDescriptor(descriptors: Wire[]): Wire | undefined {
+    return descriptors.find(
+      (descriptor) =>
+        text(descriptor.type) === "select" &&
+        (text(descriptor.role) === "reasoning" || text(descriptor.id) === "effort" || text(descriptor.id) === "reasoningEffort"),
+    );
+  }
+
+  private modelDescriptor(instanceId: string, slug: string): Wire | undefined {
+    const provider = asArray(this.configCache?.value?.providers).find((entry) => text(entry.instanceId) === instanceId);
+    return asArray(provider?.models).find((model) => text(model.slug) === slug);
+  }
+
+  private tokenCount(...values: unknown[]): number | undefined {
+    for (const value of values) {
+      const match = text(value).match(/(\d+(?:\.\d+)?)\s*([km])\b/i);
+      if (!match) continue;
+      const amount = Number(match[1]);
+      if (!Number.isFinite(amount)) continue;
+      return Math.round(amount * (match[2]?.toLowerCase() === "m" ? 1_000_000 : 1_000));
+    }
+    return undefined;
+  }
+
   private convertModel(model: Wire): Wire {
     const descriptors = asArray(asObject(model.capabilities).optionDescriptors);
-    const effort = descriptors.find((descriptor) => descriptor.id === "effort");
-    const efforts = asArray(asObject(effort).options).map((option) => text(option.id)).filter(Boolean);
-    const defaultEffort = asArray(asObject(effort).options).find((option) => option.isDefault === true);
+    const effort = this.reasoningDescriptor(descriptors);
+    const effortOptions = asArray(asObject(effort).options).filter((option) => text(option.id) !== "default");
+    const efforts = effortOptions.map((option) => text(option.id)).filter(Boolean);
+    const defaultEffort =
+      text(effortOptions.find((option) => option.isDefault === true)?.id) ||
+      (text(asObject(effort).currentValue) !== "default" ? text(asObject(effort).currentValue) : "");
+    const serviceTier = descriptors.find(
+      (descriptor) => text(descriptor.type) === "select" && text(descriptor.id) === "serviceTier",
+    );
+    const serviceOptions = asArray(asObject(serviceTier).options).filter((option) => text(option.id) !== "default");
+    const serviceTiers = serviceOptions
+      .map((option) => ({
+        id: text(option.id),
+        label: text(option.label, text(option.id)),
+        ...(text(option.description) ? { description: text(option.description) } : {}),
+      }))
+      .filter((option) => option.id.length > 0);
+    const defaultServiceTier =
+      text(serviceOptions.find((option) => option.isDefault === true)?.id) ||
+      (serviceOptions.some((option) => text(option.id) === text(asObject(serviceTier).currentValue))
+        ? text(asObject(serviceTier).currentValue)
+        : "");
+    const contextWindow = descriptors.find(
+      (descriptor) => text(descriptor.type) === "select" && text(descriptor.id) === "contextWindow",
+    );
+    const contextWindows = asArray(asObject(contextWindow).options)
+      .map((option) => {
+        const tokens = this.tokenCount(option.id, option.label, option.description);
+        if (!tokens || !text(option.id)) return undefined;
+        return {
+          id: text(option.id),
+          label: text(option.label, text(option.id)),
+          tokens,
+          ...(option.isDefault === true ? { isDefault: true } : {}),
+        };
+      })
+      .filter((option) => option !== undefined);
     return {
       id: text(model.slug),
       label: text(model.name, text(model.slug)),
       ...(model.isCustom === true ? { custom: true } : {}),
       ...(efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
-      ...(defaultEffort ? { defaultReasoningEffort: text(defaultEffort.id) } : {}),
+      ...(defaultEffort ? { defaultReasoningEffort: defaultEffort } : {}),
+      ...(serviceTiers.length > 0 ? { serviceTiers } : {}),
+      ...(defaultServiceTier ? { defaultServiceTier } : {}),
+      ...(contextWindows.length > 1 ? { contextWindows } : {}),
     };
   }
 
@@ -421,7 +482,9 @@ class KoneT3Backend {
     const effort = text(input?.effort) || session.effort;
     const serviceTier = text(input?.serviceTier);
     const contextWindow = text(input?.contextWindow);
-    if (effort) options.push({ id: "effort", value: effort });
+    const descriptor = this.modelDescriptor(instanceId, model);
+    const reasoning = this.reasoningDescriptor(asArray(asObject(descriptor?.capabilities).optionDescriptors));
+    if (effort) options.push({ id: text(reasoning?.id, "effort"), value: effort });
     if (serviceTier) options.push({ id: "serviceTier", value: serviceTier });
     if (contextWindow) options.push({ id: "contextWindow", value: contextWindow });
     return { instanceId, model, ...(options.length > 0 ? { options } : {}) };
@@ -781,9 +844,8 @@ class KoneT3Backend {
     if (mode) selection.mode = mode;
     for (const option of asArray(thread.modelSelection?.options)) {
       if (typeof option.value !== "string") continue;
-      if (option.id === "effort" || option.id === "serviceTier" || option.id === "contextWindow") {
-        selection[option.id] = option.value;
-      }
+      if (option.id === "effort" || option.id === "reasoningEffort") selection.effort = option.value;
+      if (option.id === "serviceTier" || option.id === "contextWindow") selection[option.id] = option.value;
     }
     return Object.keys(selection).length > 0 ? selection : undefined;
   }
