@@ -16,7 +16,7 @@ import type {
   UserInputAnswerAttachments,
 } from "~/types/desktop";
 import { createT3DirectRpcClient, type T3DirectTicketMint } from "~/utils/t3DirectRpcClient";
-import { T3DirectKoneBackend } from "~/utils/t3DirectKoneBackend";
+import { T3DirectKoneBackend } from "@kone/t3-client/koneBackend";
 
 export type T3BridgeClientOptions = {
   url: string;

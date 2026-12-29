@@ -19,8 +19,6 @@ import { t3TurnTraces } from "@kone/t3-client/traceSurface";
 import { t3WorkspaceStep, t3WorktreeSetupSnapshot } from "@kone/t3-client/worktreeSurface";
 import { t3PendingGate, t3SpawnedChildrenPage, t3SpawnedThread, t3SpawnedThreadMeta } from "@kone/t3-client/spawnSurface";
 
-import type { T3DirectRpcClient } from "~/utils/t3DirectRpcClient";
-
 type Wire = any;
 
 type SessionRecord = {
@@ -33,6 +31,11 @@ type SessionRecord = {
   serviceTier?: string | null;
   contextWindow?: string | null;
   workspace?: { mode?: string; branch?: string; base?: string };
+};
+
+export type T3KoneBackendRpc = {
+  call: (tag: string, payload: Wire) => Promise<Wire>;
+  subscribe: (tag: string, payload: Wire, onValues: (values: Wire[]) => void) => Promise<number | string>;
 };
 
 export type T3DirectKoneBackendOptions = {
@@ -104,7 +107,7 @@ export class T3DirectKoneBackend {
   private configCache: { at: number; value: Wire } | undefined;
 
   constructor(
-    private readonly rpc: T3DirectRpcClient,
+    private readonly rpc: T3KoneBackendRpc,
     private readonly options: T3DirectKoneBackendOptions,
   ) {
     this.shellReady = new Promise((resolve) => {

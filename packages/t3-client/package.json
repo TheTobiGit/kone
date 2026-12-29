@@ -27,6 +27,10 @@
     "./spawnSurface": {
       "types": "./src/spawnSurface.ts",
       "default": "./src/spawnSurface.ts"
+    },
+    "./koneBackend": {
+      "types": "./src/koneBackend.ts",
+      "default": "./src/koneBackend.ts"
     }
   },
   "scripts": {
