@@ -1,0 +1,19 @@
+{
+  "name": "@kone/t3-client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./providerSurface": {
+      "types": "./src/providerSurface.ts",
+      "default": "./src/providerSurface.ts"
+    }
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@kone/config": "workspace:*",
+    "typescript": "catalog:"
+  }
+}

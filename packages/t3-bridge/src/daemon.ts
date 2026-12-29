@@ -1,14 +1,19 @@
-// oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/no-conditional-empty-object-spread, anti-slop/no-known-value-widening, anti-slop/require-safety-comment-for-type-assertion
+// oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/no-conditional-empty-object-spread, anti-slop/require-safety-comment-for-type-assertion
 // The wire boundary is intentionally structural: T3's contracts are versioned
 // independently, and this daemon validates the fields it consumes as it reads them.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
 import WebSocket, { WebSocketServer } from "ws";
 import { Database } from "bun:sqlite";
+import {
+  canonicalT3Provider,
+  t3InstanceForProvider,
+  t3ProviderSurface,
+  t3ReasoningDescriptor,
+  type T3BridgeProviderKind as ProviderKind,
+} from "@kone/t3-client/providerSurface";
 
 type Wire = any;
-
-type ProviderKind = "codex" | "claudeAgent" | "opencode" | "cursor" | "droid" | "cline" | "antigravity";
 
 type SessionRecord = {
   threadId: string;
@@ -28,15 +33,6 @@ type BridgeOptions = {
   projectAliases?: Record<string, string>;
 };
 
-const PROVIDERS = new Set<ProviderKind>([
-  "codex",
-  "claudeAgent",
-  "opencode",
-  "cursor",
-  "droid",
-  "cline",
-  "antigravity",
-]);
 const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const LIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 
@@ -257,15 +253,15 @@ class KoneT3Backend {
   }
 
   private canonicalProvider(instanceId: unknown): ProviderKind | undefined {
-    const id = text(instanceId);
-    if (PROVIDERS.has(id as ProviderKind)) return id as ProviderKind;
-    if (this.options.replayAsCodex && id === "devReplay") return "codex";
-    return undefined;
+    return canonicalT3Provider(instanceId, this.options.replayAsCodex);
   }
 
   private instanceForProvider(provider: ProviderKind): string {
-    if (this.options.replayAsCodex && provider === "codex") return "devReplay";
-    return provider;
+    return t3InstanceForProvider(provider, this.options.replayAsCodex);
+  }
+
+  private reasoningDescriptor(descriptors: Wire[]): Wire | undefined {
+    return t3ReasoningDescriptor(descriptors);
   }
 
   private async config(force = false): Promise<Wire> {
@@ -275,55 +271,6 @@ class KoneT3Backend {
     const value = await this.rpc.call("server.getConfig", {});
     this.configCache = { at: Date.now(), value };
     return value;
-  }
-
-  private providerSurface(config: Wire): { statuses: Wire[]; models: Record<string, Wire[]> } {
-    const statuses: Wire[] = [];
-    const models: Record<string, Wire[]> = {};
-    for (const provider of asArray(config.providers)) {
-      if (this.options.replayAsCodex && provider.instanceId === "codex") continue;
-      let canonical = this.canonicalProvider(provider.instanceId);
-      let source = provider;
-      if (!canonical) continue;
-      if (this.options.replayAsCodex && canonical === "codex") {
-        const replay = asArray(config.providers).find((entry) => entry.instanceId === "devReplay");
-        if (replay) source = replay;
-      }
-      const enabled = source.enabled !== false;
-      const installed = source.installed === true;
-      const statusName = text(source.status);
-      const authName = text(asObject(source.auth).status, "unknown");
-      const readiness = !enabled
-        ? "disabled"
-        : statusName === "ready"
-          ? "ready"
-          : authName === "unauthenticated"
-            ? "needs-login"
-            : !installed
-              ? "not-installed"
-              : "error";
-      statuses.push({
-        provider: canonical,
-        label: canonical === "codex" && this.options.replayAsCodex ? "Codex" : text(source.displayName, canonical),
-        available: statusName === "ready",
-        authStatus: authName === "authenticated" ? "authenticated" : authName === "unauthenticated" ? "unauthenticated" : "unknown",
-        readiness,
-        enabled,
-        ...(text(source.version) ? { version: text(source.version) } : {}),
-        ...(text(source.message) ? { message: text(source.message) } : {}),
-        supportsThreadCompaction: true,
-      });
-      models[canonical] = asArray(source.models).map((model) => this.convertModel(model));
-    }
-    return { statuses, models };
-  }
-
-  private reasoningDescriptor(descriptors: Wire[]): Wire | undefined {
-    return descriptors.find(
-      (descriptor) =>
-        text(descriptor.type) === "select" &&
-        (text(descriptor.role) === "reasoning" || text(descriptor.id) === "effort" || text(descriptor.id) === "reasoningEffort"),
-    );
   }
 
   private modelDescriptor(instanceId: string, slug: string): Wire | undefined {
@@ -340,68 +287,6 @@ class KoneT3Backend {
     );
     const option = asArray(asObject(serviceDescriptor).options).find((entry) => text(entry.id) === value);
     return text(option?.label).toLowerCase() === "fast";
-  }
-
-  private tokenCount(...values: unknown[]): number | undefined {
-    for (const value of values) {
-      const match = text(value).match(/(\d+(?:\.\d+)?)\s*([km])\b/i);
-      if (!match) continue;
-      const amount = Number(match[1]);
-      if (!Number.isFinite(amount)) continue;
-      return Math.round(amount * (match[2]?.toLowerCase() === "m" ? 1_000_000 : 1_000));
-    }
-    return undefined;
-  }
-
-  private convertModel(model: Wire): Wire {
-    const descriptors = asArray(asObject(model.capabilities).optionDescriptors);
-    const effort = this.reasoningDescriptor(descriptors);
-    const effortOptions = asArray(asObject(effort).options).filter((option) => text(option.id) !== "default");
-    const efforts = effortOptions.map((option) => text(option.id)).filter(Boolean);
-    const defaultEffort =
-      text(effortOptions.find((option) => option.isDefault === true)?.id) ||
-      (text(asObject(effort).currentValue) !== "default" ? text(asObject(effort).currentValue) : "");
-    const serviceTier = descriptors.find(
-      (descriptor) => text(descriptor.type) === "select" && text(descriptor.id) === "serviceTier",
-    );
-    const serviceOptions = asArray(asObject(serviceTier).options).filter((option) => text(option.id) !== "default");
-    const serviceTiers = serviceOptions
-      .map((option) => ({
-        id: text(option.id),
-        label: text(option.label, text(option.id)),
-        ...(text(option.description) ? { description: text(option.description) } : {}),
-      }))
-      .filter((option) => option.id.length > 0);
-    const defaultServiceTier =
-      text(serviceOptions.find((option) => option.isDefault === true)?.id) ||
-      (serviceOptions.some((option) => text(option.id) === text(asObject(serviceTier).currentValue))
-        ? text(asObject(serviceTier).currentValue)
-        : "");
-    const contextWindow = descriptors.find(
-      (descriptor) => text(descriptor.type) === "select" && text(descriptor.id) === "contextWindow",
-    );
-    const contextWindows = asArray(asObject(contextWindow).options)
-      .map((option) => {
-        const tokens = this.tokenCount(option.id, option.label, option.description);
-        if (!tokens || !text(option.id)) return undefined;
-        return {
-          id: text(option.id),
-          label: text(option.label, text(option.id)),
-          tokens,
-          ...(option.isDefault === true ? { isDefault: true } : {}),
-        };
-      })
-      .filter((option) => option !== undefined);
-    return {
-      id: text(model.slug),
-      label: text(model.name, text(model.slug)),
-      ...(model.isCustom === true ? { custom: true } : {}),
-      ...(efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
-      ...(defaultEffort ? { defaultReasoningEffort: defaultEffort } : {}),
-      ...(serviceTiers.length > 0 ? { serviceTiers } : {}),
-      ...(defaultServiceTier ? { defaultServiceTier } : {}),
-      ...(contextWindows.length > 1 ? { contextWindows } : {}),
-    };
   }
 
   private async ensureShell(): Promise<void> {
@@ -1452,14 +1337,14 @@ class KoneT3Backend {
     switch (method) {
       case "agent.surface": {
         const config = await this.config();
-        const surface = this.providerSurface(config);
+        const surface = t3ProviderSurface(config, this.options.replayAsCodex);
         return { version: 1, savedAt: Date.now(), statuses: surface.statuses, models: surface.models };
       }
       case "agent.discover":
-        return this.providerSurface(await this.config(true)).statuses;
+        return t3ProviderSurface(await this.config(true), this.options.replayAsCodex).statuses;
       case "agent.models": {
         const config = await this.config(true);
-        return this.providerSurface(config).models[text(args[0])] ?? [];
+        return t3ProviderSurface(config, this.options.replayAsCodex).models[text(args[0])] ?? [];
       }
       case "agent.warm":
         await this.config(true);

@@ -17,6 +17,9 @@ export default defineNuxtPlugin({
     const { api: agent, overrides, historyOverrides } = createT3KoneAgentApiParts(base?.agent as KoneAgentApi | undefined, {
       url: config.public.t3BridgeUrl || "http://127.0.0.1:4319",
       token: config.public.t3BridgeToken,
+      serverUrl: config.public.t3ServerUrl || undefined,
+      serverToken: config.public.t3ServerToken || undefined,
+      replayAsCodex: config.public.t3Replay === true,
     });
     const shell = window.koneDesktop;
     const noop = () => () => {};

@@ -1,10 +1,13 @@
+import { t3ProviderSurface } from "@kone/t3-client/providerSurface";
 import type {
   ApprovalDecision,
   ChatAttachment,
   CompactThreadResult,
   KoneAgentApi,
   KoneAgentHistoryApi,
+  ModelDescriptor,
   ProviderKind,
+  ProviderStatus,
   RuntimeEvent,
   SendTurnInput,
   SessionStartInput,
@@ -12,10 +15,14 @@ import type {
   UserInputAnswers,
   UserInputAnswerAttachments,
 } from "~/types/desktop";
+import { createT3DirectRpcClient } from "~/utils/t3DirectRpcClient";
 
 export type T3BridgeClientOptions = {
   url: string;
   token: string;
+  serverUrl?: string;
+  serverToken?: string;
+  replayAsCodex?: boolean;
 };
 
 type JsonResult = { ok: true; result: unknown } | { ok: false; error?: string };
@@ -77,6 +84,28 @@ export function createT3KoneAgentApiParts(
     return body.result as T;
   };
 
+  const direct = options.serverUrl && options.serverToken
+    ? createT3DirectRpcClient({ httpUrl: options.serverUrl, token: options.serverToken })
+    : undefined;
+  let directConfigCache: { at: number; value: object } | undefined;
+  const directConfig = async (force = false): Promise<object> => {
+    if (!direct) throw new Error("T3 direct server transport is not configured");
+    if (!force && directConfigCache && Date.now() - directConfigCache.at < 5_000) return directConfigCache.value;
+    const value = await direct.call("server.getConfig", {});
+    directConfigCache = { at: Date.now(), value };
+    return value;
+  };
+  const directSurface = async (force = false) => {
+    const surface = t3ProviderSurface(await directConfig(force), options.replayAsCodex === true);
+    return {
+      // SAFETY: t3ProviderSurface is the shared converter daemon methods already
+      // use for these exact kone contracts; its wire output is structural there.
+      statuses: surface.statuses as ProviderStatus[],
+      // SAFETY: same shared converter contract as the status rows above.
+      models: surface.models as Partial<Record<ProviderKind, ModelDescriptor[]>>,
+    };
+  };
+
   const historyOverrides: Partial<KoneAgentHistoryApi> = {
     latest: (projectPath) => call("agent.history.latest", [projectPath]),
     thread: (threadId) => call("agent.history.thread", [threadId]),
@@ -92,10 +121,18 @@ export function createT3KoneAgentApiParts(
   };
 
   const overrides: Partial<KoneAgentApi> = {
-    surface: () => call("agent.surface"),
-    warm: () => call("agent.warm"),
-    discover: () => call("agent.discover"),
-    models: (provider: ProviderKind) => call("agent.models", [provider]),
+    surface: direct
+      ? async () => ({ version: 1, savedAt: Date.now(), ...(await directSurface()) })
+      : () => call("agent.surface"),
+    warm: direct
+      ? async () => {
+          await directConfig(true);
+        }
+      : () => call("agent.warm"),
+    discover: direct ? async () => (await directSurface(true)).statuses : () => call("agent.discover"),
+    models: direct
+      ? async (provider: ProviderKind) => (await directSurface(true)).models[provider] ?? []
+      : (provider: ProviderKind) => call("agent.models", [provider]),
     onProvidersChanged: () => () => {},
     onModelsChanged: () => () => {},
     startSession: (input: SessionStartInput) => call("agent.startSession", [input]),
