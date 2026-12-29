@@ -1087,6 +1087,85 @@ class KoneT3Backend {
     return blocks;
   }
 
+  private searchMatch(source: string, terms: string[]): { snippet: string; rank: number } | null {
+    const lower = source.toLowerCase();
+    let first = -1;
+    let occurrences = 0;
+    for (const term of terms) {
+      let index = lower.indexOf(term);
+      if (index === -1) return null;
+      if (first === -1 || index < first) first = index;
+      while (index !== -1 && occurrences < 100) {
+        occurrences += 1;
+        index = lower.indexOf(term, index + term.length);
+      }
+    }
+    const start = Math.max(0, first - 60);
+    const end = Math.min(source.length, first + 180);
+    const excerpt = source.slice(start, end);
+    const pattern = new RegExp([...terms].sort((a, b) => b.length - a.length).map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "gi");
+    const snippet = `${start > 0 ? "…" : ""}${excerpt.replace(pattern, (match) => `<mark>${match}</mark>`)}${end < source.length ? "…" : ""}`;
+    return { snippet, rank: -occurrences + first / Math.max(1, source.length) };
+  }
+
+  private searchEntries(projection: Wire): Wire[] {
+    const entries: Wire[] = [];
+    for (const block of this.projectionBlocks(projection)) {
+      if (text(block.role) === "user") {
+        if (!text(block.text)) continue;
+        entries.push({
+          entryKind: "block",
+          blockId: text(block.id),
+          turnId: null,
+          itemId: null,
+          at: block.at,
+          text: text(block.text),
+        });
+        continue;
+      }
+      for (const item of asArray(block.items)) {
+        const parts = [
+          text(item.text),
+          text(item.detail),
+          ...asArray(item.tasks).map((task) => text(task.content)),
+        ].filter(Boolean);
+        if (parts.length === 0) continue;
+        entries.push({
+          entryKind: "item",
+          blockId: text(block.id),
+          turnId: text(block.turnId),
+          itemId: text(item.itemId),
+          at: block.at,
+          text: parts.join("\n"),
+        });
+      }
+    }
+    return entries;
+  }
+
+  private async searchConversations(query: string, options?: Wire): Promise<Wire[]> {
+    const terms = [...new Set(query.toLowerCase().split(/\s+/).map((term) => term.trim()).filter(Boolean))];
+    if (terms.length === 0) return [];
+    await this.ensureShell();
+    const scoped = text(options?.threadId);
+    const threadIds = [...this.shellThreads.keys()].filter((threadId) => !scoped || threadId === scoped);
+    const hits: Wire[] = [];
+    for (const threadId of threadIds) {
+      const projection = await this.maybeProjection(threadId);
+      if (!projection) continue;
+      for (const entry of this.searchEntries(projection)) {
+        const match = this.searchMatch(text(entry.text), terms);
+        if (!match) continue;
+        const { text: _text, ...rest } = entry;
+        hits.push({ ...rest, threadId, snippet: match.snippet, rank: match.rank });
+      }
+    }
+    hits.sort((a, b) => (a.rank - b.rank) || ((b.at ?? 0) - (a.at ?? 0)));
+    const limit = Math.min(100, Math.max(1, Number(options?.limit) || 20));
+    const offset = Math.max(0, Number(options?.offset) || 0);
+    return hits.slice(offset, offset + limit);
+  }
+
   private async storedThread(threadId: string): Promise<Wire | null> {
     const projection = await this.maybeProjection(threadId);
     if (!projection) return null;
@@ -1403,6 +1482,8 @@ class KoneT3Backend {
         return await this.threadPage(text(args[0]), asObject(args[1]));
       case "agent.history.turnTraces":
         return [];
+      case "agent.history.search":
+        return await this.searchConversations(text(args[0]), asObject(args[1]));
       case "agent.history.archive":
         await this.dispatchSimple(args[1] === true ? "thread.archive" : "thread.unarchive", { threadId: text(args[0]) });
         return { ok: true, threadIds: [text(args[0])] };

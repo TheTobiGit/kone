@@ -88,6 +88,7 @@ export function createT3KoneAgentApiParts(
     setDone: (threadId, done) => call("agent.history.setDone", [threadId, done]),
     setVisited: (threadId, at) => call("agent.history.setVisited", [threadId, at]),
     turnTraces: (threadId) => call("agent.history.turnTraces", [threadId]),
+    search: (query, options) => call("agent.history.search", [query, options]),
   };
 
   const overrides: Partial<KoneAgentApi> = {
