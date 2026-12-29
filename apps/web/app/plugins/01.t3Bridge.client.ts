@@ -1,5 +1,5 @@
 import { desktopBridge } from "~/utils/desktopBridge";
-import { createT3KoneAgentApiParts } from "~/utils/t3BridgeClient";
+import { createT3KoneAgentApiParts, type T3BridgeClientOptions } from "~/utils/t3BridgeClient";
 import type { KoneAgentApi, KoneDesktopApi } from "~/types/desktop";
 
 // Feature-flagged backend seam: with the bridge enabled, the T3-backed agent
@@ -12,15 +12,29 @@ export default defineNuxtPlugin({
     const config = useRuntimeConfig();
     if (config.public.koneBackend !== "t3") return;
     const base = desktopBridge();
-    // SAFETY: the dev stand-in exposes only its reach type, while a real shell
-    // carries the full agent API; unmigrated methods are passed through when present.
-    const { api: agent, overrides, historyOverrides } = createT3KoneAgentApiParts(base?.agent as KoneAgentApi | undefined, {
+    let projectAliases: Record<string, string> | undefined;
+    try {
+      const parsed: unknown = JSON.parse(config.public.t3ProjectAliasesJson || "{}");
+      if (parsed && Object.getPrototypeOf(parsed) === Object.prototype) {
+        projectAliases = {};
+        for (const [key, value] of Object.entries(parsed)) {
+          if (value?.constructor === String) projectAliases[key] = String(value);
+        }
+      }
+    } catch {
+      projectAliases = undefined;
+    }
+    const clientOptions: T3BridgeClientOptions = {
       url: config.public.t3BridgeUrl || "http://127.0.0.1:4319",
       token: config.public.t3BridgeToken,
       serverUrl: config.public.t3ServerUrl || undefined,
       serverToken: config.public.t3ServerToken || undefined,
       replayAsCodex: config.public.t3Replay === true,
-    });
+    };
+    if (projectAliases) clientOptions.projectAliases = projectAliases;
+    // SAFETY: the dev stand-in exposes only its reach type, while a real shell
+    // carries the full agent API; unmigrated methods are passed through when present.
+    const { api: agent, overrides, historyOverrides } = createT3KoneAgentApiParts(base?.agent as KoneAgentApi | undefined, clientOptions);
     const shell = window.koneDesktop;
     const noop = () => () => {};
     // Browser-dev has no native shell. These surfaces are outside the first T3

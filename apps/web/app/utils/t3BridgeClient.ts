@@ -16,6 +16,7 @@ import type {
   UserInputAnswerAttachments,
 } from "~/types/desktop";
 import { createT3DirectRpcClient } from "~/utils/t3DirectRpcClient";
+import { T3DirectKoneBackend } from "~/utils/t3DirectKoneBackend";
 
 export type T3BridgeClientOptions = {
   url: string;
@@ -23,6 +24,7 @@ export type T3BridgeClientOptions = {
   serverUrl?: string;
   serverToken?: string;
   replayAsCodex?: boolean;
+  projectAliases?: Record<string, string>;
 };
 
 type JsonResult = { ok: true; result: unknown } | { ok: false; error?: string };
@@ -87,6 +89,11 @@ export function createT3KoneAgentApiParts(
   const direct = options.serverUrl && options.serverToken
     ? createT3DirectRpcClient({ httpUrl: options.serverUrl, token: options.serverToken })
     : undefined;
+  const directBackendOptions = {
+    replayAsCodex: options.replayAsCodex === true,
+    projectAliases: options.projectAliases,
+  };
+  const directBackend = direct ? new T3DirectKoneBackend(direct, directBackendOptions) : undefined;
   let directConfigCache: { at: number; value: object } | undefined;
   const directConfig = async (force = false): Promise<object> => {
     if (!direct) throw new Error("T3 direct server transport is not configured");
@@ -107,17 +114,25 @@ export function createT3KoneAgentApiParts(
   };
 
   const historyOverrides: Partial<KoneAgentHistoryApi> = {
-    latest: (projectPath) => call("agent.history.latest", [projectPath]),
-    thread: (threadId) => call("agent.history.thread", [threadId]),
-    threadPage: (threadId, options) => call("agent.history.threadPage", [threadId, options]),
-    list: (projectPath, options) => call("agent.history.list", [projectPath, options]),
+    latest: directBackend
+      ? async (projectPath) => (await directBackend.historyList(projectPath))[0] ?? null
+      : (projectPath) => call("agent.history.latest", [projectPath]),
+    thread: directBackend ? (threadId) => directBackend.storedThread(threadId) : (threadId) => call("agent.history.thread", [threadId]),
+    threadPage: directBackend
+      ? (threadId, options) => directBackend.threadPage(threadId, options)
+      : (threadId, options) => call("agent.history.threadPage", [threadId, options]),
+    list: directBackend
+      ? (projectPath, options) => directBackend.historyList(projectPath, options)
+      : (projectPath, options) => call("agent.history.list", [projectPath, options]),
     archive: (threadId, archived) => call("agent.history.archive", [threadId, archived]),
     remove: (threadId) => call("agent.history.remove", [threadId]),
     setPinned: (threadId, pinned) => call("agent.history.setPinned", [threadId, pinned]),
     setDone: (threadId, done) => call("agent.history.setDone", [threadId, done]),
     setVisited: (threadId, at) => call("agent.history.setVisited", [threadId, at]),
     turnTraces: (threadId) => call("agent.history.turnTraces", [threadId]),
-    search: (query, options) => call("agent.history.search", [query, options]),
+    search: directBackend
+      ? (query, options) => directBackend.search(query, options)
+      : (query, options) => call("agent.history.search", [query, options]),
   };
 
   const overrides: Partial<KoneAgentApi> = {
@@ -135,32 +150,53 @@ export function createT3KoneAgentApiParts(
       : (provider: ProviderKind) => call("agent.models", [provider]),
     onProvidersChanged: () => () => {},
     onModelsChanged: () => () => {},
-    startSession: (input: SessionStartInput) => call("agent.startSession", [input]),
-    sendTurn: (input: SendTurnInput) => call<TurnStartResult>("agent.sendTurn", [input]),
-    steerTurn: (input: SendTurnInput) => call<TurnStartResult>("agent.steerTurn", [input]),
-    interrupt: (threadId) => call("agent.interrupt", [threadId]),
-    stop: (threadId) => call("agent.stop", [threadId]),
-    stopSession: (threadId) => call("agent.stopSession", [threadId]),
+    startSession: directBackend ? (input: SessionStartInput) => directBackend.startSession(input) : (input: SessionStartInput) => call("agent.startSession", [input]),
+    sendTurn: directBackend
+      ? (input: SendTurnInput) => directBackend.sendTurn(input)
+      : (input: SendTurnInput) => call<TurnStartResult>("agent.sendTurn", [input]),
+    steerTurn: directBackend
+      ? (input: SendTurnInput) => directBackend.sendTurn({ ...input, dispatchMode: "steer" })
+      : (input: SendTurnInput) => call<TurnStartResult>("agent.steerTurn", [input]),
+    interrupt: directBackend ? (threadId) => directBackend.interrupt(threadId) : (threadId) => call("agent.interrupt", [threadId]),
+    stop: directBackend ? (threadId) => directBackend.interrupt(threadId) : (threadId) => call("agent.stop", [threadId]),
+    stopSession: directBackend ? (threadId) => directBackend.interrupt(threadId) : (threadId) => call("agent.stopSession", [threadId]),
     cancelWorkspace: (threadId) => call("agent.cancelWorkspace", [threadId]),
-    setThreadSelection: (threadId, selection) => call("agent.setThreadSelection", [threadId, selection]),
-    compactThread: (threadId) => call<CompactThreadResult>("agent.compactThread", [threadId]),
-    respond: (threadId, requestId, decision: ApprovalDecision) =>
-      call("agent.respond", [threadId, requestId, decision]),
-    respondUserInput: (threadId, requestId, answers: UserInputAnswers, attachments?: UserInputAnswerAttachments) =>
-      call("agent.respondUserInput", [threadId, requestId, answers, attachments]),
-    uploadAttachment: (input) => call<ChatAttachment>("agent.uploadAttachment", [input]),
-    discardAttachment: (threadId, attachmentId) => call("agent.discardAttachment", [threadId, attachmentId]),
+    setThreadSelection: directBackend
+      ? (threadId, selection) => directBackend.setThreadSelection(threadId, selection)
+      : (threadId, selection) => call("agent.setThreadSelection", [threadId, selection]),
+    compactThread: directBackend
+      ? (threadId) => directBackend.compactThread(threadId)
+      : (threadId) => call<CompactThreadResult>("agent.compactThread", [threadId]),
+    respond: directBackend
+      ? (threadId, requestId, decision: ApprovalDecision) => directBackend.respond(threadId, requestId, decision)
+      : (threadId, requestId, decision: ApprovalDecision) => call("agent.respond", [threadId, requestId, decision]),
+    respondUserInput: directBackend
+      ? (threadId, requestId, answers: UserInputAnswers, attachments?: UserInputAnswerAttachments) =>
+          directBackend.respondUserInput(threadId, requestId, answers, attachments)
+      : (threadId, requestId, answers: UserInputAnswers, attachments?: UserInputAnswerAttachments) =>
+          call("agent.respondUserInput", [threadId, requestId, answers, attachments]),
+    uploadAttachment: directBackend && options.serverUrl
+      ? (input) => directBackend.uploadAttachment(input, options.serverUrl ?? "")
+      : (input) => call<ChatAttachment>("agent.uploadAttachment", [input]),
+    discardAttachment: direct
+      ? async (threadId, attachmentId) => {
+          await direct.call("attachments.delete", { attachmentId });
+          return true;
+        }
+      : (threadId, attachmentId) => call("agent.discardAttachment", [threadId, attachmentId]),
     getAttachmentPath: (attachmentId) => call("agent.getAttachmentPath", [attachmentId]),
     showAttachmentInFolder: (attachmentId) => call("agent.showAttachmentInFolder", [attachmentId]),
     readVisualSource: (attachmentId) => call("agent.readVisualSource", [attachmentId]),
     queuedTurns: (threadId) => call("agent.queuedTurns", [threadId]),
     spawnChildren: (threadId) => call("agent.spawnChildren", [threadId]),
     spawnChildrenPage: (threadId, options) => call("agent.spawnChildrenPage", [threadId, options]),
-    onEvent: (cb) => {
-      connectEvents();
-      listeners.add(cb);
-      return () => listeners.delete(cb);
-    },
+    onEvent: directBackend
+      ? (cb) => directBackend.onEvent(cb)
+      : (cb) => {
+          connectEvents();
+          listeners.add(cb);
+          return () => listeners.delete(cb);
+        },
   };
 
   // SAFETY: an absent browser-dev fallback behaves as an empty object here; the

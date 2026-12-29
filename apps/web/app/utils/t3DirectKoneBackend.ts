@@ -1,0 +1,939 @@
+// oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/no-conditional-empty-object-spread, anti-slop/require-safety-comment-for-type-assertion
+// Canonical T3 orchestration data is a versioned wire boundary. This browser-side
+// backend validates the fields kone consumes and keeps the rest structural.
+import {
+  canonicalT3Provider,
+  t3InstanceForProvider,
+  type T3BridgeProviderKind as ProviderKind,
+} from "@kone/t3-client/providerSurface";
+import {
+  t3InternalPreparationItem,
+  t3ItemStatus,
+  t3ProjectionBlocks,
+  t3RuntimeItem,
+} from "@kone/t3-client/threadSurface";
+import type { T3DirectRpcClient } from "~/utils/t3DirectRpcClient";
+
+type Wire = any;
+
+type SessionRecord = {
+  threadId: string;
+  provider: ProviderKind;
+  cwd: string;
+  model?: string;
+  mode?: string;
+  effort?: string;
+  workspace?: { mode?: string; branch?: string; base?: string };
+};
+
+export type T3DirectKoneBackendOptions = {
+  replayAsCodex: boolean;
+  projectAliases?: Record<string, string>;
+};
+
+const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const LIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
+
+const isoMs = (value: unknown, fallback = Date.now()): number => {
+  if (typeof value !== "string") return fallback;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : fallback;
+};
+const text = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback);
+const nonEmpty = (value: unknown, fallback: string): string => {
+  const candidate = text(value).trim();
+  return candidate.length > 0 ? candidate : fallback;
+};
+const asArray = (value: unknown): Wire[] => (Array.isArray(value) ? value : []);
+const asObject = (value: unknown): Wire => (typeof value === "object" && value !== null ? value : {});
+const uuid = (): string => crypto.randomUUID();
+
+function base64Bytes(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+/** Narrow canonical-control-plane backend used by the T3-native browser shell.
+ * It owns T3 project/thread identity directly; the temporary daemon remains only
+ * for methods this class has not migrated yet. */
+export class T3DirectKoneBackend {
+  private readonly projects = new Map<string, Wire>();
+  private readonly projectsByRoot = new Map<string, Wire>();
+  private readonly shellThreads = new Map<string, Wire>();
+  private readonly sessions = new Map<string, SessionRecord>();
+  private readonly subscribedThreads = new Set<string>();
+  private readonly runStates = new Map<string, Map<string, string>>();
+  private readonly startedRuns = new Set<string>();
+  private readonly settledRuns = new Set<string>();
+  private readonly emittedApprovals = new Set<string>();
+  private readonly emittedUserInputs = new Set<string>();
+  private readonly listeners = new Set<(event: Wire) => void>();
+  private shellStarted = false;
+  private shellReady: Promise<void>;
+  private resolveShellReady!: () => void;
+  private configCache: { at: number; value: Wire } | undefined;
+
+  constructor(
+    private readonly rpc: T3DirectRpcClient,
+    private readonly options: T3DirectKoneBackendOptions,
+  ) {
+    this.shellReady = new Promise((resolve) => {
+      this.resolveShellReady = resolve;
+    });
+  }
+
+  onEvent(callback: (event: Wire) => void): () => void {
+    this.listeners.add(callback);
+    return () => this.listeners.delete(callback);
+  }
+
+  private emit(event: Wire): void {
+    for (const listener of this.listeners) listener(event);
+  }
+
+  private async config(force = false): Promise<Wire> {
+    if (!force && this.configCache && Date.now() - this.configCache.at < 5_000) return this.configCache.value;
+    const value = await this.rpc.call("server.getConfig", {});
+    this.configCache = { at: Date.now(), value };
+    return value;
+  }
+
+  private canonicalProvider(instanceId: unknown): ProviderKind | undefined {
+    return canonicalT3Provider(instanceId, this.options.replayAsCodex);
+  }
+
+  private instanceForProvider(provider: ProviderKind): string {
+    return t3InstanceForProvider(provider, this.options.replayAsCodex);
+  }
+
+  private t3ProjectPath(projectPath: string): string {
+    return this.options.projectAliases?.[projectPath] ?? projectPath;
+  }
+
+  private koneProjectPath(projectPath: string): string {
+    for (const [konePath, t3Path] of Object.entries(this.options.projectAliases ?? {})) {
+      if (t3Path === projectPath) return konePath;
+    }
+    return projectPath;
+  }
+
+  private async ensureShell(): Promise<void> {
+    if (!this.shellStarted) {
+      this.shellStarted = true;
+      await this.rpc.subscribe(
+        "orchestration.subscribeShell",
+        { eventLogId: "unknown", requestCompletionMarker: true },
+        (values) => {
+          for (const value of values) this.handleShellValue(value);
+        },
+      );
+    }
+    await this.shellReady;
+  }
+
+  private handleShellValue(value: Wire): void {
+    if (value?.kind !== "snapshot" && value?.kind !== "event") return;
+    if (value.kind === "snapshot") {
+      const snapshot = asObject(value.snapshot);
+      for (const project of asArray(snapshot.projects)) this.upsertProject(project);
+      for (const thread of asArray(snapshot.threads)) this.upsertThread(thread);
+      for (const thread of asArray(snapshot.archivedThreads)) this.upsertThread(thread);
+      this.resolveShellReady();
+      return;
+    }
+    const event = asObject(value.event);
+    const payload = asObject(event.payload);
+    if (text(event.type).includes("project")) this.upsertProject(payload);
+    if (text(event.type).includes("thread")) this.upsertThread(payload);
+  }
+
+  private upsertProject(project: Wire): void {
+    const id = text(project.id);
+    if (!id) return;
+    const merged = { ...this.projects.get(id), ...project };
+    this.projects.set(id, merged);
+    const root = text(merged.workspaceRoot);
+    if (root) this.projectsByRoot.set(root, merged);
+  }
+
+  private upsertThread(thread: Wire): void {
+    const id = text(thread.id);
+    if (!id) return;
+    this.shellThreads.set(id, { ...this.shellThreads.get(id), ...thread });
+  }
+
+  private async ensureProject(inputProjectPath: string): Promise<Wire> {
+    await this.ensureShell();
+    const projectPath = this.t3ProjectPath(inputProjectPath);
+    const existing = this.projectsByRoot.get(projectPath);
+    if (existing) return existing;
+    const project = await this.rpc.call("projects.mutate", {
+      type: "project.create",
+      commandId: uuid(),
+      projectId: uuid(),
+      title: projectPath.split("/").filter(Boolean).pop() ?? projectPath,
+      workspaceRoot: projectPath,
+      createWorkspaceRootIfMissing: true,
+    });
+    this.upsertProject(project);
+    return project;
+  }
+
+  private async projection(threadId: string): Promise<Wire> {
+    return await this.rpc.call("orchestration.getThreadProjection", { threadId });
+  }
+
+  private async maybeProjection(threadId: string): Promise<Wire | null> {
+    try {
+      return await this.projection(threadId);
+    } catch {
+      return null;
+    }
+  }
+
+  private async subscribeThread(threadId: string, afterSequence?: number): Promise<void> {
+    if (this.subscribedThreads.has(threadId)) return;
+    this.subscribedThreads.add(threadId);
+    await this.rpc.subscribe(
+      "orchestration.subscribeThread",
+      { threadId, eventLogId: "unknown", requestCompletionMarker: true, ...(afterSequence !== undefined ? { afterSequence } : {}) },
+      (values) => {
+        for (const value of values) this.handleThreadValue(threadId, value);
+      },
+    );
+  }
+
+  private baseEvent(threadId: string, provider?: ProviderKind): Wire {
+    const session = this.sessions.get(threadId);
+    return {
+      threadId,
+      provider: provider ?? session?.provider ?? "codex",
+      at: Date.now(),
+      source: "kone.store",
+    };
+  }
+
+  private modelDescriptor(instanceId: string, slug: string): Wire | undefined {
+    const provider = asArray(this.configCache?.value?.providers).find((entry) => entry.instanceId === instanceId);
+    return asArray(provider?.models).find((model) => text(model.slug) === slug);
+  }
+
+  private reasoningDescriptor(descriptors: Wire[]): Wire | undefined {
+    return descriptors.find(
+      (descriptor) =>
+        text(descriptor.type) === "select" &&
+        (text(descriptor.role) === "reasoning" || text(descriptor.id) === "effort" || text(descriptor.id) === "reasoningEffort"),
+    );
+  }
+
+  private modelSelection(session: SessionRecord, input?: Wire): Wire {
+    const instanceId = this.instanceForProvider((input?.provider as ProviderKind | undefined) ?? session.provider);
+    const model = text(input?.model) || session.model || this.defaultModel(instanceId);
+    const options: Array<{ id: string; value: string | boolean }> = [];
+    const effort = text(input?.effort) || session.effort;
+    const serviceTier = text(input?.serviceTier);
+    const contextWindow = text(input?.contextWindow);
+    const descriptor = this.modelDescriptor(instanceId, model);
+    const reasoning = this.reasoningDescriptor(asArray(asObject(descriptor?.capabilities).optionDescriptors));
+    if (effort) options.push({ id: text(reasoning?.id, "effort"), value: effort });
+    const serviceDescriptor = asArray(asObject(descriptor?.capabilities).optionDescriptors).find(
+      (entry) => text(entry.type) === "select" && text(entry.id) === "serviceTier",
+    );
+    const standardServiceTier = asArray(asObject(serviceDescriptor).options).some((option) => text(option.id) === "default");
+    if (serviceTier) options.push({ id: "serviceTier", value: serviceTier });
+    else if (standardServiceTier) options.push({ id: "serviceTier", value: "default" });
+    if (contextWindow) options.push({ id: "contextWindow", value: contextWindow });
+    return { instanceId, model, ...(options.length > 0 ? { options } : {}) };
+  }
+
+  private defaultModel(instanceId: string): string {
+    const provider = asArray(this.configCache?.value?.providers).find((entry) => entry.instanceId === instanceId);
+    const models = asArray(provider?.models);
+    const preferred = models.find((model) => model.isDefault === true) ?? models[0];
+    return text(preferred?.slug, "showcase");
+  }
+
+  private runtimeMode(mode: unknown): string {
+    if (mode === "ask") return "approval-required";
+    if (mode === "accept-edits") return "auto-accept-edits";
+    return "full-access";
+  }
+
+  private interactionMode(runtimeMode: unknown): string | undefined {
+    if (runtimeMode === "approval-required") return "ask";
+    if (runtimeMode === "auto-accept-edits") return "accept-edits";
+    if (runtimeMode === "full-access") return "full-access";
+    return undefined;
+  }
+
+  private workspaceStrategy(session: SessionRecord): Wire {
+    if (session.workspace?.mode !== "worktree") return { type: "root" };
+    return {
+      type: "worktree",
+      ...(text(session.workspace.branch) ? { branch: text(session.workspace.branch) } : {}),
+      baseRef: text(session.workspace.base) || "HEAD",
+    };
+  }
+
+  async startSession(input: Wire): Promise<Wire> {
+    await this.config();
+    const threadId = nonEmpty(input.threadId, uuid());
+    const session: SessionRecord = {
+      threadId,
+      provider: input.provider as ProviderKind,
+      cwd: text(input.cwd),
+      ...(text(input.model) ? { model: text(input.model) } : {}),
+      ...(text(input.mode) ? { mode: text(input.mode) } : {}),
+      ...(text(input.effort) ? { effort: text(input.effort) } : {}),
+      ...(input.workspace ? { workspace: input.workspace } : {}),
+    };
+    this.sessions.set(threadId, session);
+    await this.ensureProject(session.cwd);
+    const existing = await this.maybeProjection(threadId);
+    if (existing) await this.subscribeThread(threadId);
+    const active = asArray(existing?.runs).find((run) => ACTIVE_RUN_STATUSES.has(text(run.status)));
+    const status = active ? (text(active.status) === "queued" ? "waiting" : "running") : "ready";
+    this.emit({ ...this.baseEvent(threadId, session.provider), type: "session.started" });
+    this.emit({ ...this.baseEvent(threadId, session.provider), type: "session.state.changed", state: status });
+    return {
+      threadId,
+      provider: session.provider,
+      cwd: session.cwd,
+      status,
+      ...(session.model ? { model: session.model } : {}),
+      mode: session.mode ?? "full-access",
+      ...(active ? { activeTurnId: text(active.id) } : {}),
+    };
+  }
+
+  private inlineReferences(input: string, attachments: Wire[]): string {
+    const references = attachments
+      .filter((attachment) => attachment.type === "reference" && text(attachment.reference?.text))
+      .map((attachment) => `\n\nQuoted context from ${text(attachment.name, "the conversation")}:\n${text(attachment.reference?.text)}`);
+    return `${input}${references.join("")}`;
+  }
+
+  private wireAttachments(attachments: unknown): Wire[] {
+    return asArray(attachments)
+      .filter((attachment) => attachment.type === "image" || attachment.type === "file")
+      .map((attachment) => ({
+        type: attachment.type,
+        id: nonEmpty(attachment.id, uuid()),
+        name: nonEmpty(attachment.name, "attachment"),
+        mimeType: nonEmpty(attachment.mimeType, "application/octet-stream"),
+        sizeBytes: Math.max(1, Number(attachment.sizeBytes) || 1),
+      }));
+  }
+
+  private rememberSession(threadId: string, input: Wire, existing?: Wire): SessionRecord {
+    let session = this.sessions.get(threadId);
+    if (!session) {
+      const shell = this.shellThreads.get(threadId);
+      const instance = text(existing?.thread?.providerInstanceId ?? shell?.providerInstanceId, "codex");
+      const provider = this.canonicalProvider(instance) ?? "codex";
+      const project = existing ? this.projects.get(text(existing.thread.projectId)) : undefined;
+      session = {
+        threadId,
+        provider,
+        cwd: text(project?.workspaceRoot, "/"),
+        ...(text(input.model) ? { model: text(input.model) } : {}),
+      };
+      this.sessions.set(threadId, session);
+    }
+    if (input.provider && input.provider !== session.provider) {
+      session = { ...session, provider: input.provider as ProviderKind };
+      this.sessions.set(threadId, session);
+    }
+    if (text(input.model)) session.model = text(input.model);
+    if (text(input.mode)) session.mode = text(input.mode);
+    if (text(input.effort)) session.effort = text(input.effort);
+    return session;
+  }
+
+  async setThreadSelection(threadId: string, input: Wire): Promise<void> {
+    await this.config();
+    const projection = await this.maybeProjection(threadId);
+    if (!projection) return;
+    const session = this.rememberSession(threadId, input, projection);
+    if (text(input.mode)) {
+      const runtimeMode = this.runtimeMode(input.mode);
+      if (text(projection.thread?.runtimeMode) !== runtimeMode) {
+        await this.rpc.call("orchestration.dispatchCommand", {
+          type: "thread.runtime-mode.set",
+          commandId: uuid(),
+          threadId,
+          runtimeMode,
+        });
+      }
+    }
+    if (text(input.model) || text(input.effort) || text(input.serviceTier) || text(input.contextWindow)) {
+      await this.rpc.call("orchestration.dispatchCommand", {
+        type: "thread.model-selection.set",
+        commandId: uuid(),
+        threadId,
+        modelSelection: this.modelSelection(session, input),
+      });
+    }
+  }
+
+  async sendTurn(input: Wire): Promise<Wire> {
+    await this.config();
+    const threadId = nonEmpty(input.threadId, "");
+    if (!threadId) throw new Error("sendTurn requires threadId");
+    const existingBefore = await this.maybeProjection(threadId);
+    const session = this.rememberSession(threadId, input, existingBefore);
+
+    const messageId = nonEmpty(input.userBlockId, uuid());
+    const attachments = this.wireAttachments(input.attachments);
+    const prompt = this.inlineReferences(text(input.input), asArray(input.attachments));
+    const selection = this.modelSelection(session, input);
+    if (existingBefore) await this.subscribeThread(threadId);
+
+    let projection: Wire;
+    let launchSequence: number | undefined;
+    if (!existingBefore) {
+      const project = await this.ensureProject(session.cwd);
+      const title = prompt.trim().split(/\s+/).slice(0, 8).join(" ").slice(0, 80) || "New thread";
+      const launchResult = asObject(
+        await this.rpc.call("orchestration.launchThread", {
+          commandId: uuid(),
+          threadId,
+          projectId: project.id,
+          title,
+          generateTitle: true,
+          modelSelection: selection,
+          runtimeMode: this.runtimeMode(input.mode ?? session.mode),
+          interactionMode: "default",
+          workspaceStrategy: this.workspaceStrategy(session),
+          initialMessage: {
+            messageId,
+            text: prompt,
+            attachments,
+          },
+        }),
+      );
+      projection = launchResult.projection;
+      this.upsertThread(asObject(projection?.thread));
+      launchSequence = typeof launchResult.sequence === "number" ? launchResult.sequence : undefined;
+      await this.subscribeThread(threadId, launchSequence);
+      const launchedRun = asArray(projection?.runs).at(-1);
+      if (launchedRun && text(launchedRun.status) !== "queued") {
+        const runId = text(launchedRun.id);
+        if (runId && !this.startedRuns.has(runId)) {
+          this.startedRuns.add(runId);
+          const base = this.baseEvent(threadId, session.provider);
+          this.emit({ ...base, type: "session.state.changed", state: "running" });
+          this.emit({ ...base, type: "turn.started", turnId: runId });
+        }
+      }
+    } else {
+      const desiredRuntimeMode = this.runtimeMode(input.mode ?? session.mode);
+      if (text(this.threadMeta(threadId).runtimeMode) !== desiredRuntimeMode) {
+        await this.rpc.call("orchestration.dispatchCommand", {
+          type: "thread.runtime-mode.set",
+          commandId: uuid(),
+          threadId,
+          runtimeMode: desiredRuntimeMode,
+        });
+      }
+      await this.rpc.call("orchestration.dispatchCommand", {
+        type: "message.dispatch",
+        commandId: uuid(),
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        messageId,
+        text: prompt,
+        attachments,
+        ...(input.dispatchMode ? { deliveryIntent: input.dispatchMode === "steer" ? "steer" : "auto" } : { deliveryIntent: "auto" }),
+        modelSelection: selection,
+        dispatchMode: { type: "start_immediately" },
+      });
+      projection = await this.projection(threadId);
+    }
+
+    const run = asArray(projection?.runs).find((candidate) => text(candidate.userMessageId) === messageId)
+      ?? asArray(projection?.runs).at(-1);
+    const queued = text(run?.status) === "queued";
+    return {
+      threadId,
+      turnId: text(run?.id, messageId),
+      ...(queued ? { queued: true } : {}),
+    };
+  }
+
+  private activeRun(projection: Wire): Wire | undefined {
+    return asArray(projection?.runs).find((run) => LIVE_RUN_STATUSES.has(text(run.status)));
+  }
+
+  async interrupt(threadId: string): Promise<void> {
+    const projection = await this.projection(threadId);
+    const run = this.activeRun(projection) ?? asArray(projection?.runs).find((candidate) => text(candidate.status) === "queued");
+    if (!run) return;
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "run.interrupt",
+      commandId: uuid(),
+      threadId,
+      runId: run.id,
+      reason: "Stopped in kone",
+    });
+  }
+
+  async respond(threadId: string, requestId: string, decision: string): Promise<void> {
+    const mapped = decision === "allow-once"
+      ? "accept"
+      : decision === "allow-always"
+        ? "acceptForSession"
+        : decision === "reject-and-stop"
+          ? "cancel"
+          : "decline";
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "runtime-request.respond",
+      commandId: uuid(),
+      threadId,
+      requestId,
+      decision: mapped,
+      createdBy: "user",
+      creationSource: "web",
+    });
+  }
+
+  async respondUserInput(threadId: string, requestId: string, answers: Wire, attachments?: Wire): Promise<Wire> {
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "runtime-request.respond",
+      commandId: uuid(),
+      threadId,
+      requestId,
+      answers,
+      attachmentsByQuestionId: attachments,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    return { ok: true };
+  }
+
+  async compactThread(threadId: string): Promise<Wire> {
+    const session = this.sessions.get(threadId);
+    await this.subscribeThread(threadId);
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "message.dispatch",
+      commandId: uuid(),
+      createdBy: "user",
+      creationSource: "web",
+      threadId,
+      messageId: uuid(),
+      text: "/compact",
+      attachments: [],
+      deliveryIntent: "auto",
+      dispatchMode: { type: "start_immediately" },
+    });
+    return { threadId, provider: session?.provider ?? "codex", native: false };
+  }
+
+  async uploadAttachment(input: Wire, httpUrl: string): Promise<Wire> {
+    const bytes = base64Bytes(text(input.data));
+    const mimeType = nonEmpty(input.mimeType, "application/octet-stream");
+    const type = mimeType.startsWith("image/") ? "image" : "file";
+    const mint = await this.rpc.call("attachments.createUploadUrl", {
+      type,
+      name: nonEmpty(input.name, type === "image" ? "image" : "file"),
+      mimeType,
+      sizeBytes: bytes.byteLength,
+    });
+    const url = new URL(text(mint.relativeUrl), httpUrl).toString();
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": mimeType },
+      body: bytes,
+    });
+    if (!response.ok) throw new Error(`Attachment upload rejected (${response.status})`);
+    return {
+      type,
+      id: text(mint.attachmentId),
+      name: nonEmpty(input.name, "attachment"),
+      mimeType,
+      sizeBytes: bytes.byteLength,
+    };
+  }
+
+  async dispatchSimple(type: string, payload: Wire): Promise<Wire> {
+    return await this.rpc.call("orchestration.dispatchCommand", {
+      type,
+      commandId: uuid(),
+      ...payload,
+    });
+  }
+
+  async visitThread(threadId: string, at: number): Promise<void> {
+    const deadline = Date.now() + 2_000;
+    for (;;) {
+      try {
+        await this.dispatchSimple("thread.visit", {
+          threadId,
+          visitedAt: new Date(at || Date.now()).toISOString(),
+          opened: true,
+        });
+        return;
+      } catch (error) {
+        const missing = error instanceof Error && error.message.includes("No orchestration projection exists for thread");
+        if (!missing) throw error;
+        if (Date.now() >= deadline) return;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+  }
+
+  private threadMeta(threadId: string): Wire {
+    return this.shellThreads.get(threadId) ?? {};
+  }
+
+  private providerForThread(thread: Wire): ProviderKind {
+    const instance = text(thread.providerInstanceId ?? thread.modelSelection?.instanceId, "codex");
+    return this.canonicalProvider(instance) ?? "codex";
+  }
+
+  private projectPathFor(projectId: unknown): string {
+    return text(this.projects.get(text(projectId))?.workspaceRoot, "");
+  }
+
+  private isFastServiceTier(thread: Wire, value: string): boolean {
+    const id = value.toLowerCase();
+    if (id === "fast" || id === "priority") return true;
+    const descriptor = this.modelDescriptor(text(thread.providerInstanceId), text(thread.modelSelection?.model));
+    const serviceDescriptor = asArray(asObject(descriptor?.capabilities).optionDescriptors).find(
+      (entry) => text(entry.type) === "select" && text(entry.id) === "serviceTier",
+    );
+    const option = asArray(asObject(serviceDescriptor).options).find((entry) => text(entry.id) === value);
+    return text(option?.label).toLowerCase() === "fast";
+  }
+
+  private selectionFromT3(thread: Wire): Wire | undefined {
+    const selection: Wire = {};
+    const mode = this.interactionMode(thread.runtimeMode);
+    if (mode) selection.mode = mode;
+    for (const option of asArray(thread.modelSelection?.options)) {
+      if (typeof option.value !== "string") continue;
+      if ((option.id === "effort" || option.id === "reasoningEffort") && option.value !== "default") selection.effort = option.value;
+      if (option.id === "serviceTier" && this.isFastServiceTier(thread, option.value)) selection.serviceTier = option.value;
+      if (option.id === "contextWindow") selection.contextWindow = option.value;
+    }
+    return Object.keys(selection).length > 0 ? selection : undefined;
+  }
+
+  private metaFromT3(thread: Wire): Wire {
+    const projectPath = this.projectPathFor(thread.projectId);
+    const pinnedAt = thread.pinnedAt ? isoMs(thread.pinnedAt) : null;
+    const archivedAt = thread.archivedAt ? isoMs(thread.archivedAt) : null;
+    const settledAt = thread.settledAt ? isoMs(thread.settledAt) : null;
+    const lastVisitedAt = thread.lastVisitedAt ? isoMs(thread.lastVisitedAt) : null;
+    const latest = asObject(thread.latestVisibleMessage);
+    const selection = this.selectionFromT3(thread);
+    return {
+      threadId: text(thread.id),
+      projectPath: this.koneProjectPath(projectPath),
+      provider: this.providerForThread(thread),
+      ...(text(thread.modelSelection?.model) ? { model: text(thread.modelSelection.model) } : {}),
+      ...(selection ? { selection } : {}),
+      createdAt: isoMs(thread.createdAt),
+      updatedAt: isoMs(thread.updatedAt),
+      ...(thread.branch !== undefined ? { branch: thread.branch ?? null } : {}),
+      envMode: thread.worktreePath ? "worktree" : "local",
+      ...(thread.worktreePath !== undefined ? { worktreePath: thread.worktreePath ?? null } : {}),
+      isPinned: pinnedAt !== null,
+      pinnedAt,
+      archivedAt,
+      lastActivityAt: isoMs(latest.createdAt ?? thread.updatedAt),
+      ...(lastVisitedAt !== null ? { lastVisitedAt } : {}),
+      doneAt: settledAt,
+      ...(text(thread.title) ? { title: text(thread.title) } : {}),
+      ...(text(latest.text) ? { snippet: text(latest.text).slice(0, 240) } : {}),
+    };
+  }
+
+  async historyList(projectPath: string, options?: Wire): Promise<Wire[]> {
+    await this.ensureShell();
+    const archived = options?.archived === true;
+    const rows: Wire[] = [];
+    for (const thread of this.shellThreads.values()) {
+      if (this.projectPathFor(thread.projectId) !== this.t3ProjectPath(projectPath)) continue;
+      const isArchived = Boolean(thread.archivedAt);
+      if (isArchived !== archived) continue;
+      rows.push(this.metaFromT3(thread));
+    }
+    rows.sort((a, b) => (b.lastActivityAt ?? b.updatedAt) - (a.lastActivityAt ?? a.updatedAt));
+    return rows;
+  }
+
+  async storedThread(threadId: string): Promise<Wire | null> {
+    const projection = await this.maybeProjection(threadId);
+    if (!projection) return null;
+    this.emitPendingRuntimeRequests(threadId, projection);
+    await this.subscribeThread(threadId);
+    await this.ensureShell();
+    const shell = this.threadMeta(threadId);
+    const mergedThread = { ...shell, ...asObject(projection.thread) };
+    const meta = this.metaFromT3(mergedThread);
+    return { ...meta, blocks: t3ProjectionBlocks(projection) };
+  }
+
+  async threadPage(threadId: string, options?: Wire): Promise<Wire | null> {
+    const stored = await this.storedThread(threadId);
+    if (!stored) return null;
+    const limit = Math.max(1, Number(options?.limit) || 80);
+    const all = asArray(stored.blocks);
+    const end = options?.cursor ? Math.max(0, Number(options.cursor) || all.length) : all.length;
+    const start = Math.max(0, end - limit);
+    const { blocks: _blocks, ...meta } = stored;
+    return {
+      threadId,
+      meta,
+      blocks: all.slice(start, end),
+      nextCursor: start > 0 ? String(start) : null,
+      hasMore: start > 0,
+    };
+  }
+
+  async search(query: string, options?: Wire): Promise<Wire[]> {
+    const trimmed = query.trim().slice(0, 200);
+    if (trimmed.length < 2) return [];
+    const scopedThread = text(options?.threadId);
+    const result = asObject(await this.rpc.call("orchestration.searchThreads", {
+      query: trimmed,
+      limit: Math.min(50, Math.max(1, Number(options?.limit) || 20)),
+    }));
+    return asArray(result.matches)
+      .filter((match) => !scopedThread || text(match.threadId) === scopedThread)
+      .map((match) => ({
+        threadId: text(match.threadId),
+        entryKind: "block",
+        blockId: text(match.messageId) || null,
+        turnId: null,
+        itemId: null,
+        at: isoMs(match.messageCreatedAt, 0),
+        snippet: text(match.snippet),
+        rank: -(Number(match.quality) || 0),
+      }));
+  }
+
+  private itemAskKind(item: Wire): string {
+    const kind = text(item.requestKind);
+    if (kind === "command" || kind === "file-read" || kind === "file-change" || kind === "permission") return kind;
+    return "tool";
+  }
+
+  private emitPendingRuntimeRequests(threadId: string, projection: Wire): void {
+    const pending = new Set(
+      asArray(projection.runtimeRequests)
+        .filter((request) => text(request.status) === "pending")
+        .map((request) => text(request.id))
+        .filter(Boolean),
+    );
+    if (pending.size === 0) return;
+    const provider = this.providerForThread(asObject(projection.thread));
+    const source = asArray(projection.visibleTurnItems).length > 0
+      ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
+      : asArray(projection.turnItems);
+    for (const item of source) {
+      if (!pending.has(text(item.requestId))) continue;
+      if (text(item.type) !== "approval_request" && text(item.type) !== "user_input_request") continue;
+      this.handleTurnItem(threadId, item, provider, true);
+    }
+  }
+
+  private handleThreadValue(threadId: string, value: Wire): void {
+    if (value?.kind === "snapshot") {
+      const projection = asObject(value.projection);
+      this.upsertThread(asObject(projection.thread));
+      this.emitPendingRuntimeRequests(threadId, projection);
+      return;
+    }
+    if (value?.kind !== "event") return;
+    const event = asObject(value.event);
+    const type = text(event.type);
+    const payload = asObject(event.payload);
+    const provider = this.providerForThread({ providerInstanceId: payload.providerInstanceId ?? this.threadMeta(threadId).providerInstanceId });
+    if (type === "run.created" || type === "run.updated") {
+      this.handleRunEvent(threadId, payload, provider);
+      return;
+    }
+    if (type === "turn-item.updated") {
+      this.handleTurnItem(threadId, payload, provider);
+      return;
+    }
+    if (type === "runtime-request.updated") {
+      this.handleRuntimeRequest(threadId, payload, provider);
+      return;
+    }
+    if (type === "provider-thread.updated") {
+      const usage = asObject(payload.contextUsage);
+      if (usage.usedTokens !== undefined) {
+        this.emit({
+          ...this.baseEvent(threadId, provider),
+          type: "thread.token-usage.updated",
+          usage: {
+            contextUsed: Number(usage.usedTokens) || 0,
+            ...(usage.maxTokens !== undefined ? { contextWindow: Number(usage.maxTokens) || 0 } : {}),
+            ...(usage.inputTokens !== undefined ? { input: Number(usage.inputTokens) || 0 } : {}),
+            ...(usage.outputTokens !== undefined ? { output: Number(usage.outputTokens) || 0 } : {}),
+            ...(usage.totalProcessedTokens !== undefined ? { total: Number(usage.totalProcessedTokens) || 0 } : {}),
+            ...(usage.cachedInputTokens !== undefined ? { cacheReadTokens: Number(usage.cachedInputTokens) || 0 } : {}),
+            ...(usage.compactsAutomatically !== undefined ? { compactsAutomatically: usage.compactsAutomatically === true } : {}),
+          },
+        });
+      }
+      return;
+    }
+    if (type === "thread.updated") {
+      this.upsertThread(payload);
+      if (text(payload.title)) {
+        this.emit({ ...this.baseEvent(threadId, provider), type: "thread.title.updated", title: text(payload.title) });
+      }
+    }
+  }
+
+  private runMap(threadId: string): Map<string, string> {
+    let map = this.runStates.get(threadId);
+    if (!map) {
+      map = new Map();
+      this.runStates.set(threadId, map);
+    }
+    return map;
+  }
+
+  private handleRunEvent(threadId: string, run: Wire, provider: ProviderKind): void {
+    const runId = text(run.id);
+    if (!runId) return;
+    const states = this.runMap(threadId);
+    const previous = states.get(runId);
+    const status = text(run.status);
+    states.set(runId, status);
+    const base = this.baseEvent(threadId, provider);
+    if (status === "queued" && previous !== "queued") {
+      this.emit({
+        ...base,
+        type: "turn.queued",
+        queueId: runId,
+        userBlockId: text(run.userMessageId, runId),
+        dispatchMode: "queue",
+        position: 1,
+        order: [runId],
+      });
+      return;
+    }
+    if (previous === "queued" && status !== "queued") {
+      this.emit({ ...base, type: "turn.promoted", queueId: runId, turnId: runId });
+    }
+    if (LIVE_RUN_STATUSES.has(status) && !this.startedRuns.has(runId)) {
+      this.startedRuns.add(runId);
+      this.emit({ ...base, type: "session.state.changed", state: "running" });
+      this.emit({ ...base, type: "turn.started", turnId: runId });
+      return;
+    }
+    if (status === "completed") {
+      if (this.settledRuns.has(runId)) return;
+      this.settledRuns.add(runId);
+      this.emit({ ...base, type: "turn.completed", turnId: runId });
+      this.emit({ ...base, type: "session.state.changed", state: "ready" });
+      return;
+    }
+    if (status === "failed" || status === "interrupted" || status === "cancelled" || status === "rolled_back") {
+      if (this.settledRuns.has(runId)) return;
+      this.settledRuns.add(runId);
+      this.emit({
+        ...base,
+        type: "turn.aborted",
+        turnId: runId,
+        reason: status === "failed" || status === "rolled_back" ? "failed" : "interrupted",
+        ...(text(run.error) ? { message: text(run.error) } : {}),
+      });
+      this.emit({ ...base, type: "session.state.changed", state: status === "failed" ? "error" : "ready" });
+    }
+  }
+
+  private handleTurnItem(threadId: string, item: Wire, provider: ProviderKind, forceReplay = false): void {
+    const runId = text(item.runId);
+    const base = { ...this.baseEvent(threadId, provider), turnId: runId };
+    if (text(item.type) === "approval_request" && text(item.requestId)) {
+      const requestId = text(item.requestId);
+      if (forceReplay || !this.emittedApprovals.has(requestId)) {
+        this.emittedApprovals.add(requestId);
+        this.emit({
+          ...base,
+          type: "approval.requested",
+          requestId,
+          approval: {
+            kind: this.itemAskKind(item),
+            title: text(item.prompt) || text(item.title) || text(item.input) || "Approval requested",
+            ...(text(item.reason) ? { detail: text(item.reason) } : {}),
+          },
+        });
+      }
+      return;
+    }
+    if (text(item.type) === "user_input_request" && text(item.requestId)) {
+      const requestId = text(item.requestId);
+      if (forceReplay || !this.emittedUserInputs.has(requestId)) {
+        this.emittedUserInputs.add(requestId);
+        this.emit({
+          ...base,
+          type: "user-input.requested",
+          requestId,
+          questions: asArray(item.questions).map((question) => ({
+            id: text(question.id),
+            header: text(question.header),
+            question: text(question.question),
+            options: asArray(question.options).map((option) => ({
+              label: text(option.label),
+              ...(text(option.description) ? { description: text(option.description) } : {}),
+            })),
+            ...(question.multiSelect === true ? { multiSelect: true } : {}),
+            fixedChoice: question.allowCustomAnswer === false,
+          })),
+        });
+      }
+      return;
+    }
+    if (text(item.type) === "compaction") {
+      this.emit({
+        ...this.baseEvent(threadId, provider),
+        type: "thread.state.changed",
+        state: "compacted",
+        beforeTokens: item.beforeTokens ?? null,
+        afterTokens: item.afterTokens ?? null,
+      });
+      return;
+    }
+    if (t3InternalPreparationItem(item)) return;
+    const runtime = t3RuntimeItem(item);
+    if (!runtime || !runId) return;
+    const status = t3ItemStatus(item.status);
+    this.emit({
+      ...base,
+      type: status === "completed" || status === "failed" ? "item.completed" : item.status === "running" ? "item.updated" : "item.started",
+      item: runtime,
+    });
+  }
+
+  private handleRuntimeRequest(threadId: string, request: Wire, provider: ProviderKind): void {
+    const status = text(request.status);
+    if (status === "pending") return;
+    const requestId = text(request.id);
+    if (!requestId) return;
+    const base = this.baseEvent(threadId, provider);
+    if (text(request.kind) === "user_input") {
+      this.emit({ ...base, type: "user-input.resolved", requestId, answers: asObject(request.answers) });
+      return;
+    }
+    const decision = text(request.decision);
+    this.emit({
+      ...base,
+      type: "approval.resolved",
+      requestId,
+      decision: decision === "accept" || decision === "acceptForSession" || decision === "acceptAlways"
+        ? decision === "accept" ? "allow-once" : "allow-always"
+        : decision === "cancel" ? "reject-and-stop" : "reject-once",
+    });
+  }
+}

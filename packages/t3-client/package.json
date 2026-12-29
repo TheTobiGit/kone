@@ -7,6 +7,10 @@
     "./providerSurface": {
       "types": "./src/providerSurface.ts",
       "default": "./src/providerSurface.ts"
+    },
+    "./threadSurface": {
+      "types": "./src/threadSurface.ts",
+      "default": "./src/threadSurface.ts"
     }
   },
   "scripts": {

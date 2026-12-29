@@ -12,6 +12,7 @@ import {
   t3ReasoningDescriptor,
   type T3BridgeProviderKind as ProviderKind,
 } from "@kone/t3-client/providerSurface";
+import { t3InternalPreparationItem, t3ItemStatus, t3ProjectionBlocks, t3RuntimeItem } from "@kone/t3-client/threadSurface";
 
 type Wire = any;
 
@@ -844,163 +845,9 @@ class KoneT3Backend {
     return rows;
   }
 
-  private itemStatus(status: unknown): string {
-    const value = text(status);
-    if (value === "completed") return "completed";
-    if (value === "failed" || value === "cancelled" || value === "interrupted") return "failed";
-    return "in-progress";
-  }
-
-  private internalPreparationItem(item: Wire): boolean {
-    if (item.type !== "command_execution") return false;
-    const label = `${text(item.title)} ${text(item.input)}`;
-    return label.includes("Preparing workspace") || label.includes("Workspace ready");
-  }
-
-  private runtimeItem(item: Wire): Wire | null {
-    const status = this.itemStatus(item.status);
-    const base = { itemId: text(item.id), status };
-    switch (text(item.type)) {
-      case "assistant_message":
-        return { ...base, kind: "assistant_text", text: text(item.text) };
-      case "reasoning":
-        return { ...base, kind: "reasoning_text", text: text(item.text) };
-      case "todo_list":
-        return {
-          ...base,
-          kind: "plan_text",
-          text: text(item.explanation),
-          tasks: asArray(item.steps).map((step, index) => ({
-            id: text(step.id, `${index}`),
-            content: text(step.text),
-            status: step.status === "completed" ? "completed" : step.status === "running" ? "in-progress" : "pending",
-          })),
-        };
-      case "proposed_plan":
-        return { ...base, kind: "plan_text", text: text(item.markdown) };
-      case "command_execution":
-        return {
-          ...base,
-          kind: "tool_call",
-          name: "command",
-          text: text(item.title) || text(item.input),
-          detail: text(item.output),
-        };
-      case "file_change":
-        return {
-          ...base,
-          kind: "tool_call",
-          name: "file-change",
-          text: text(item.title) || text(item.fileName),
-          detail: text(item.diffStr) || text(item.newStr),
-        };
-      case "dynamic_tool":
-      case "dynamic_tool_call":
-      case "mcp_tool_call":
-      case "collab_agent_tool_call":
-        return {
-          ...base,
-          kind: "tool_call",
-          name: text(item.toolName) || text(item.name) || "tool",
-          text: text(item.title) || text(item.input) || text(item.toolName) || text(item.name) || "Tool call",
-          detail: typeof item.output === "string" ? item.output : item.output === undefined ? text(item.result) : JSON.stringify(item.output, null, 2),
-        };
-      case "web_search":
-        return {
-          ...base,
-          kind: "tool_call",
-          name: "web-search",
-          text: asArray(item.patterns).map((pattern) => text(pattern)).filter(Boolean).join(", ") || text(item.title) || "Web search",
-          detail: asArray(item.results).map((result) => `${text(result.title)}\n${text(result.url)}\n${text(result.snippet)}`).join("\n\n"),
-        };
-      case "file_search":
-        return {
-          ...base,
-          kind: "tool_call",
-          name: "file-search",
-          text: text(item.pattern) || text(item.title) || "File search",
-          detail: asArray(item.results).map((result) => text(result.fileName)).join("\n"),
-        };
-      case "system_notice":
-        return { ...base, kind: "assistant_text", text: text(item.message) };
-      case "error":
-        return { ...base, kind: "assistant_text", text: text(asObject(item.failure).message) || text(item.message) || "The provider turn failed." };
-      default:
-        return null;
-    }
-  }
-
-  private projectionBlocks(projection: Wire): Wire[] {
-    const source = asArray(projection.visibleTurnItems).length > 0
-      ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
-      : asArray(projection.turnItems);
-    const items = [...source].sort((a, b) => (Number(a.ordinal) || 0) - (Number(b.ordinal) || 0));
-    const runs = new Map(asArray(projection.runs).map((run) => [text(run.id), run]));
-    const blocks: Wire[] = [];
-    const assistantByRun = new Map<string, Wire>();
-    for (const item of items) {
-      if (text(item.type) === "user_message") {
-        blocks.push({
-          id: text(item.messageId, text(item.id)),
-          role: "user",
-          text: text(item.text),
-          at: isoMs(item.createdAt ?? item.startedAt ?? item.updatedAt),
-          ...(asArray(item.attachments).length > 0 ? { attachments: item.attachments } : {}),
-          steered: text(item.inputIntent) === "steer",
-        });
-        continue;
-      }
-      if (this.internalPreparationItem(item)) continue;
-      const runtime = this.runtimeItem(item);
-      if (!runtime) continue;
-      const runId = text(item.runId, "unknown");
-      let block = assistantByRun.get(runId);
-      if (!block) {
-        const run = runs.get(runId);
-        const runStatus = text(run?.status);
-        block = {
-          id: runId,
-          role: "assistant",
-          turnId: runId,
-          items: [],
-          state: runStatus === "completed"
-            ? "completed"
-            : runStatus === "failed" || runStatus === "cancelled" || runStatus === "rolled_back"
-              ? "failed"
-              : runStatus === "interrupted"
-                ? "interrupted"
-                : "running",
-          at: isoMs(run?.requestedAt ?? item.startedAt ?? item.updatedAt),
-          ...(run?.completedAt ? { endedAt: isoMs(run.completedAt) } : {}),
-        };
-        assistantByRun.set(runId, block);
-        blocks.push(block);
-      }
-      if (!block.items.some((existing: Wire) => existing.itemId === runtime.itemId)) block.items.push(runtime);
-    }
-    for (const run of asArray(projection.runs)) {
-      const runId = text(run.id);
-      if (!runId || assistantByRun.has(runId) || !LIVE_RUN_STATUSES.has(text(run.status))) continue;
-      const block = {
-        id: runId,
-        role: "assistant",
-        turnId: runId,
-        items: [],
-        state: "running",
-        at: isoMs(run.requestedAt ?? run.startedAt ?? run.updatedAt),
-      };
-      const userIndex = blocks.findIndex(
-        (candidate) => candidate.role === "user" && text(candidate.id) === text(run.userMessageId),
-      );
-      if (userIndex === -1) blocks.push(block);
-      else blocks.splice(userIndex + 1, 0, block);
-    }
-    return blocks;
-  }
-
   private searchEntries(projection: Wire): Wire[] {
     const entries: Wire[] = [];
-    for (const block of this.projectionBlocks(projection)) {
+    for (const block of t3ProjectionBlocks(projection)) {
       if (text(block.role) === "user") {
         if (!text(block.text)) continue;
         entries.push({
@@ -1093,7 +940,7 @@ class KoneT3Backend {
     const shell = this.threadMeta(threadId);
     const mergedThread = { ...shell, ...asObject(projection.thread) };
     const meta = this.metaFromT3(mergedThread);
-    return { ...meta, blocks: this.projectionBlocks(projection) };
+    return { ...meta, blocks: t3ProjectionBlocks(projection) };
   }
 
   private async threadPage(threadId: string, options?: Wire): Promise<Wire | null> {
@@ -1301,10 +1148,10 @@ class KoneT3Backend {
       });
       return;
     }
-    if (this.internalPreparationItem(item)) return;
-    const runtime = this.runtimeItem(item);
+    if (t3InternalPreparationItem(item)) return;
+    const runtime = t3RuntimeItem(item);
     if (!runtime || !runId) return;
-    const status = this.itemStatus(item.status);
+    const status = t3ItemStatus(item.status);
     this.emit({
       ...base,
       type: status === "completed" || status === "failed" ? "item.completed" : item.status === "running" ? "item.updated" : "item.started",
