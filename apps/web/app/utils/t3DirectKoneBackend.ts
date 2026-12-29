@@ -93,6 +93,9 @@ export class T3DirectKoneBackend {
   private readonly emittedUserInputs = new Set<string>();
   private readonly announcedSubagents = new Set<string>();
   private readonly subagentParentItems = new Map<string, Map<string, string>>();
+  private readonly childSubagentLinks = new Map<string, Wire>();
+  private readonly subscribedChildThreads = new Set<string>();
+  private readonly subscribingChildThreads = new Set<string>();
   private readonly listeners = new Set<(event: Wire) => void>();
   private canonicalEventKey: string | undefined;
   private shellStarted = false;
@@ -275,6 +278,68 @@ export class T3DirectKoneBackend {
         for (const value of values) this.handleThreadValue(threadId, value);
       },
     );
+  }
+
+  private async subscribeChildThread(parentThreadId: string, record: Wire): Promise<void> {
+    const childThreadId = text(record.childThreadId);
+    const subagentId = text(record.subagentId) || text(record.id);
+    const parentRunId = text(record.runId);
+    if (!childThreadId || !subagentId || !parentRunId || this.subscribedChildThreads.has(childThreadId) || this.subscribingChildThreads.has(childThreadId)) return;
+    this.childSubagentLinks.set(childThreadId, { parentThreadId, subagentId, parentRunId });
+    this.subscribingChildThreads.add(childThreadId);
+    try {
+      await this.rpc.subscribe(
+        "orchestration.subscribeThread",
+        {
+          threadId: childThreadId,
+          eventLogId: "unknown",
+          requestCompletionMarker: true,
+          acceptBoundedSnapshot: true,
+        },
+        (values) => {
+          for (const value of values) this.handleChildThreadValue(childThreadId, value);
+        },
+      );
+      this.subscribedChildThreads.add(childThreadId);
+    } finally {
+      this.subscribingChildThreads.delete(childThreadId);
+    }
+  }
+
+  private emitChildTurnItem(link: Wire, item: Wire): void {
+    const runtime = t3RuntimeItem(item);
+    if (!runtime) return;
+    const status = t3ItemStatus(item.status);
+    const type = status === "completed" || status === "failed" ? "item.completed" : item.status === "running" ? "item.updated" : "item.started";
+    link.itemFingerprints ??= new Map<string, string>();
+    const fingerprint = JSON.stringify([type, runtime]);
+    if (link.itemFingerprints.get(runtime.itemId) === fingerprint) return;
+    link.itemFingerprints.set(runtime.itemId, fingerprint);
+    this.emit({
+      ...this.baseEvent(link.parentThreadId),
+      type,
+      turnId: link.parentRunId,
+      item: runtime,
+      subagentToolUseId: link.subagentId,
+    });
+  }
+
+  private handleChildThreadValue(childThreadId: string, value: Wire): void {
+    const link = this.childSubagentLinks.get(childThreadId);
+    if (!link) return;
+    if (value?.kind === "snapshot") {
+      for (const item of asArray(asObject(value.projection).turnItems)) this.emitChildTurnItem(link, item);
+      return;
+    }
+    if (value?.kind !== "event") return;
+    const previousKey = this.canonicalEventKey;
+    this.canonicalEventKey = typeof value.sequence === "number" ? `${childThreadId}:${value.sequence}` : undefined;
+    try {
+      const event = asObject(value.event);
+      if (text(event.type) === "turn-item.updated") this.emitChildTurnItem(link, asObject(event.payload));
+    } finally {
+      this.canonicalEventKey = previousKey;
+    }
   }
 
   private baseEvent(threadId: string, provider?: ProviderKind): Wire {
@@ -1623,6 +1688,34 @@ export class T3DirectKoneBackend {
     return rows;
   }
 
+  async hydrateSubagentTranscripts(blocks: Wire[], projection: Wire, depth = 0, seen = new Set<string>()): Promise<void> {
+    if (depth >= 4) return;
+    const records = new Map(asArray(projection.subagents).map((record) => [text(record.id), record]));
+    const visit = async (items: Wire[]): Promise<void> => {
+      for (const item of items) {
+        const run = asObject(item.subagent);
+        const toolUseId = text(run.toolUseId);
+        const record = records.get(toolUseId);
+        const childThreadId = text(record?.childThreadId);
+        if (!toolUseId || !childThreadId || seen.has(childThreadId)) continue;
+        seen.add(childThreadId);
+        const childProjection = await this.maybeProjection(childThreadId).catch(() => null);
+        if (!childProjection) continue;
+        void this.subscribeChildThread(text(projection.thread?.id), record).catch(() => undefined);
+        const childBlocks = t3ProjectionBlocks(childProjection);
+        await this.hydrateSubagentTranscripts(childBlocks, childProjection, depth + 1, seen);
+        const childItems = childBlocks
+          .filter((block) => text(block.role) === "assistant")
+          .flatMap((block) => asArray(block.items));
+        run.items = childItems;
+        item.subagent = run;
+      }
+    };
+    for (const block of blocks) {
+      if (text(block.role) === "assistant") await visit(asArray(block.items));
+    }
+  }
+
   async storedThread(threadId: string): Promise<Wire | null> {
     const projection = await this.maybeProjection(threadId);
     if (!projection) return null;
@@ -1632,7 +1725,9 @@ export class T3DirectKoneBackend {
     const shell = this.threadMeta(threadId);
     const mergedThread = { ...shell, ...asObject(projection.thread) };
     const meta = this.metaFromT3(mergedThread);
-    return { ...meta, blocks: t3ProjectionBlocks(projection) };
+    const blocks = t3ProjectionBlocks(projection);
+    await this.hydrateSubagentTranscripts(blocks, projection);
+    return { ...meta, blocks };
   }
 
   async threadPage(threadId: string, options?: Wire): Promise<Wire | null> {
@@ -2158,7 +2253,8 @@ export class T3DirectKoneBackend {
     if (t3InternalPreparationItem(item)) return;
     const runtime = t3RuntimeItem(item);
     if (!runtime || !runId) return;
-    const nestedSubagentId = text(item.type) === "subagent" ? "" : text(item.nodeId);
+    const itemNodeId = text(item.nodeId);
+    const nestedSubagentId = text(item.type) === "subagent" || !this.subagentParentMap(threadId).has(itemNodeId) ? "" : itemNodeId;
     const status = t3ItemStatus(item.status);
     this.emit({
       ...base,
@@ -2174,6 +2270,7 @@ export class T3DirectKoneBackend {
     if (!subagentId || !runId) return;
     const parentItemId = this.subagentParentMap(threadId).get(subagentId);
     const snapshot = t3SubagentSnapshot(record, parentItemId);
+    void this.subscribeChildThread(threadId, record).catch(() => undefined);
     const key = `${threadId}:${subagentId}`;
     const terminal = snapshot.status === "completed" || snapshot.status === "failed" || snapshot.status === "stopped";
     const type = terminal ? "subagent.completed" : this.announcedSubagents.has(key) ? "subagent.updated" : "subagent.started";
