@@ -953,6 +953,23 @@ class KoneT3Backend {
       }
       if (!block.items.some((existing: Wire) => existing.itemId === runtime.itemId)) block.items.push(runtime);
     }
+    for (const run of asArray(projection.runs)) {
+      const runId = text(run.id);
+      if (!runId || assistantByRun.has(runId) || !LIVE_RUN_STATUSES.has(text(run.status))) continue;
+      const block = {
+        id: runId,
+        role: "assistant",
+        turnId: runId,
+        items: [],
+        state: "running",
+        at: isoMs(run.requestedAt ?? run.startedAt ?? run.updatedAt),
+      };
+      const userIndex = blocks.findIndex(
+        (candidate) => candidate.role === "user" && text(candidate.id) === text(run.userMessageId),
+      );
+      if (userIndex === -1) blocks.push(block);
+      else blocks.splice(userIndex + 1, 0, block);
+    }
     return blocks;
   }
 
