@@ -775,6 +775,19 @@ class KoneT3Backend {
     return text(this.projects.get(text(projectId))?.workspaceRoot, "");
   }
 
+  private selectionFromT3(thread: Wire): Wire | undefined {
+    const selection: Wire = {};
+    const mode = this.interactionMode(thread.runtimeMode);
+    if (mode) selection.mode = mode;
+    for (const option of asArray(thread.modelSelection?.options)) {
+      if (typeof option.value !== "string") continue;
+      if (option.id === "effort" || option.id === "serviceTier" || option.id === "contextWindow") {
+        selection[option.id] = option.value;
+      }
+    }
+    return Object.keys(selection).length > 0 ? selection : undefined;
+  }
+
   private metaFromT3(thread: Wire): Wire {
     const projectPath = this.projectPathFor(thread.projectId);
     const pinnedAt = thread.pinnedAt ? isoMs(thread.pinnedAt) : null;
@@ -782,13 +795,13 @@ class KoneT3Backend {
     const settledAt = thread.settledAt ? isoMs(thread.settledAt) : null;
     const lastVisitedAt = thread.lastVisitedAt ? isoMs(thread.lastVisitedAt) : null;
     const latest = asObject(thread.latestVisibleMessage);
-    const mode = this.interactionMode(thread.runtimeMode);
+    const selection = this.selectionFromT3(thread);
     return {
       threadId: text(thread.id),
       projectPath: this.koneProjectPath(projectPath),
       provider: this.providerForThread(thread),
       ...(text(thread.modelSelection?.model) ? { model: text(thread.modelSelection.model) } : {}),
-      ...(mode ? { selection: { mode } } : {}),
+      ...(selection ? { selection } : {}),
       createdAt: isoMs(thread.createdAt),
       updatedAt: isoMs(thread.updatedAt),
       ...(thread.branch !== undefined ? { branch: thread.branch ?? null } : {}),
