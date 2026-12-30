@@ -556,6 +556,22 @@ class KoneT3Backend extends T3KoneBackend {
       case "roster.select":
         await this.rosterSelect(asObject(args[0]));
         return null;
+      case "presets.list":
+        return await this.presetsList();
+      case "presets.create":
+        return await this.presetsCreate(asObject(args[0]));
+      case "presets.update":
+        return await this.presetsUpdate(asObject(args[0]));
+      case "presets.delete":
+        return await this.presetsDelete(asObject(args[0]));
+      case "presets.nativeList":
+        return await this.presetsNativeList();
+      case "presets.nativeConfig":
+        return await this.presetsNativeConfig(asObject(args[0]));
+      case "presets.modelPreferences":
+        return await this.presetsModelPreferences();
+      case "presets.saveModelPreferences":
+        return await this.presetsSaveModelPreferences(asObject(args[0]));
       case "agent.inboxList":
         return await this.inboxList(text(args[0]));
       case "agent.inboxHistory":

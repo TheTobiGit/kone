@@ -11,6 +11,7 @@ import type {
   KoneRosterApi,
   KoneScratchpadApi,
   KoneStudioApi,
+  KonePresetsApi,
   AgentUsageReport,
   QuotaCapableProvider,
   ModelDescriptor,
@@ -31,6 +32,7 @@ import {
   isKoneBoardsUnavailable,
   isKoneIdentityUnavailable,
   isKoneInboxUnavailable,
+  isKonePresetsUnavailable,
   isKoneScratchpadsUnavailable,
   isKoneStudioUnavailable,
   isKoneUsageAttributionUnavailable,
@@ -62,6 +64,8 @@ export type T3KoneAgentApiParts = {
   scratchpadOverrides: Partial<KoneScratchpadApi>;
   studio: KoneStudioApi;
   studioOverrides: Partial<KoneStudioApi>;
+  presets: KonePresetsApi;
+  presetsOverrides: Partial<KonePresetsApi>;
 };
 
 
@@ -117,6 +121,7 @@ export function createT3KoneAgentApiParts(
   rosterFallback?: KoneRosterApi,
   scratchpadFallback?: KoneScratchpadApi,
   studioFallback?: KoneStudioApi,
+  presetsFallback?: KonePresetsApi,
 ): T3KoneAgentApiParts {
   const listeners = new Set<(event: RuntimeEvent) => void>();
   let socket: WebSocket | undefined;
@@ -1020,6 +1025,82 @@ export function createT3KoneAgentApiParts(
   };
   const studio = studioOverrides;
 
+  const legacyPresets = presetsFallback;
+  const requireLegacyPresets = (): KonePresetsApi => {
+    if (!legacyPresets) throw new Error("legacy presets unavailable");
+    return legacyPresets;
+  };
+  const canonicalPresetCall = async <T>(
+    canonical: () => Promise<T>,
+    daemonMethod: string,
+    args: unknown[],
+    legacy: () => Promise<T>,
+  ): Promise<T> => {
+    try {
+      if (directBackend) {
+        return await directOrDaemon(canonical, async () => await call<T>(daemonMethod, args));
+      }
+      return await call<T>(daemonMethod, args);
+    } catch (error) {
+      if (!isKonePresetsUnavailable(error) || !legacyPresets) throw error;
+      return await legacy();
+    }
+  };
+  // SAFETY: server-owned presets and model routing are delegation behavior.
+  // Stock T3 reports the additive namespace as unknown, and the shell keeps
+  // its local compatibility preset store in that case.
+  const presetsOverrides: KonePresetsApi = {
+    list: () => canonicalPresetCall(
+      () => directBackend!.presetsList(),
+      "presets.list",
+      [],
+      () => requireLegacyPresets().list(),
+    ),
+    create: (input) => canonicalPresetCall(
+      () => directBackend!.presetsCreate(input),
+      "presets.create",
+      [input],
+      () => requireLegacyPresets().create(input),
+    ),
+    update: (input) => canonicalPresetCall(
+      () => directBackend!.presetsUpdate(input),
+      "presets.update",
+      [input],
+      () => requireLegacyPresets().update(input),
+    ),
+    delete: (input) => canonicalPresetCall(
+      () => directBackend!.presetsDelete(input),
+      "presets.delete",
+      [input],
+      () => requireLegacyPresets().delete(input),
+    ),
+    nativeList: () => canonicalPresetCall(
+      () => directBackend!.presetsNativeList(),
+      "presets.nativeList",
+      [],
+      () => requireLegacyPresets().nativeList(),
+    ),
+    nativeConfig: (input) => canonicalPresetCall(
+      () => directBackend!.presetsNativeConfig(input),
+      "presets.nativeConfig",
+      [input],
+      () => requireLegacyPresets().nativeConfig(input),
+    ),
+    modelPreferences: () => canonicalPresetCall(
+      () => directBackend!.presetsModelPreferences(),
+      "presets.modelPreferences",
+      [],
+      () => requireLegacyPresets().modelPreferences(),
+    ),
+    saveModelPreferences: (input) => canonicalPresetCall(
+      () => directBackend!.presetsSaveModelPreferences(input),
+      "presets.saveModelPreferences",
+      [input],
+      () => requireLegacyPresets().saveModelPreferences(input),
+    ),
+  };
+  const presets = presetsOverrides;
+
   // SAFETY: every method not overridden here is deliberately still served by
   // the existing bridge while the migration is feature-flagged.
   const api = {
@@ -1040,6 +1121,8 @@ export function createT3KoneAgentApiParts(
     scratchpadOverrides,
     studio,
     studioOverrides,
+    presets,
+    presetsOverrides,
   };
 }
 

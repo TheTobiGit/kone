@@ -2068,6 +2068,12 @@ export type RuntimeEvent =
       savedAt: number;
       clientId: string | null;
     })
+  // Server-owned worker presets or kind-level model rules changed. Consumers
+  // re-read through the presets bridge; never journaled.
+  | (BaseEvent & {
+      type: "presets.updated";
+      revision: number;
+    })
   // A crew board changed (board_create, board_grant, board_write):
   // `part` says what — the board itself or its brief, who is on it, a rule,
   // or a status row. A view of the board reads it again; never journaled.

@@ -2026,6 +2026,12 @@ export type RuntimeEvent =
       savedAt: number;
       clientId: string | null;
     })
+  // Server-owned worker presets or kind-level model rules changed. Re-read
+  // through the presets bridge; the revision is only a freshness marker.
+  | (AgentBaseEvent & {
+      type: "presets.updated";
+      revision: number;
+    })
   // A crew board changed; `part` says what. Re-read with boardsList.
   | (AgentBaseEvent & {
       type: "board.updated";

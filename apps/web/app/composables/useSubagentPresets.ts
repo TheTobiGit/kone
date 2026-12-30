@@ -1,4 +1,4 @@
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
   BUILTIN_SUBAGENT_PRESETS,
   normalizeChain,
@@ -40,10 +40,36 @@ export function useSubagentPresets() {
     })),
   );
 
-  onMounted(async () => {
-    await hydratePresets().then(() => seedExamplePresets());
+  const readNativeConfigs = async (): Promise<void> => {
     const bridge = import.meta.client ? window.koneDesktop?.presets : undefined;
-    if (bridge) nativeConfigs.value = await bridge.nativeList();
+    if (!bridge) return;
+    const stored = await bridge.nativeList();
+    nativeConfigs.value = BUILTIN_SUBAGENT_PRESETS.map(
+      (preset) =>
+        stored.find((config) => config.presetId === preset.presetId) ?? {
+          presetId: preset.presetId,
+          enabled: true,
+          model: null,
+          modelFallbacks: null,
+          updatedAt: 0,
+        },
+    );
+  };
+
+  let unsubscribe: (() => void) | undefined;
+  onUnmounted(() => unsubscribe?.());
+  onMounted(() => {
+    unsubscribe = import.meta.client
+      ? window.koneDesktop?.agent.onEvent?.((event) => {
+          if (event.type === "presets.updated") {
+            void Promise.all([hydratePresets(), readNativeConfigs()]).catch(() => {});
+          }
+        })
+      : undefined;
+    void (async () => {
+      await hydratePresets().then(() => seedExamplePresets());
+      await readNativeConfigs();
+    })().catch(() => {});
   });
 
   /** Write one native's config through the bridge and mirror it locally, so the

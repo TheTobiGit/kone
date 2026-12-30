@@ -153,6 +153,15 @@ export function isKoneStudioUnavailable(error: unknown): boolean {
   );
 }
 
+export const KONE_PRESETS_UNAVAILABLE = "KONE_PRESETS_UNAVAILABLE";
+
+export function isKonePresetsUnavailable(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message.includes(KONE_PRESETS_UNAVAILABLE) ||
+    error.message.includes("Unknown request tag: kone.presets")
+  );
+}
+
 const isUnknownRpc = (error: unknown, tag: string): boolean =>
   error instanceof Error && error.message.includes(`Unknown request tag: ${tag}`);
 
@@ -204,6 +213,8 @@ export class T3KoneBackend {
   private studioSubscription: Promise<void> | undefined;
   private studioRevision = 0;
   private identityUnsupported = false;
+  private presetsUnsupported = false;
+  private presetsSubscription: Promise<number | string> | undefined;
   private contractsUnsupported = false;
   private readonly contractRecordCache = new Map<string, Wire | null>();
   private identitySubscription: Promise<number | string> | undefined;
@@ -2634,6 +2645,176 @@ export class T3KoneBackend {
 
   async rosterSelect(input: Wire): Promise<void> {
     await this.identityCall("kone.identitySelectAgent", input);
+  }
+
+  private presetsUnavailableError(tag: string): Error {
+    return new Error(`${KONE_PRESETS_UNAVAILABLE}: stock T3 does not implement ${tag}`);
+  }
+
+  private async presetsCall(tag: string, payload: Wire): Promise<Wire> {
+    if (this.presetsUnsupported) throw this.presetsUnavailableError(tag);
+    try {
+      return await this.rpc.call(tag, payload);
+    } catch (error) {
+      if (isKonePresetsUnavailable(error)) {
+        this.presetsUnsupported = true;
+        throw this.presetsUnavailableError(tag);
+      }
+      throw error;
+    }
+  }
+
+  private normalizePresetModel(value: unknown): Wire | null {
+    const row = asObject(value);
+    const provider = text(row.provider).trim();
+    const model = text(row.model).trim();
+    if (!provider || !model) return null;
+    const out: Wire = { provider, model };
+    const label = text(row.label).trim();
+    if (label) out.label = label;
+    return out;
+  }
+
+  private normalizePresetModelList(value: unknown): Wire[] | null {
+    if (value === null) return null;
+    return asArray(value).map((entry) => this.normalizePresetModel(entry)).filter((entry) => entry !== null);
+  }
+
+  private normalizePresetRecord(value: unknown): Wire | null {
+    const row = asObject(value);
+    const presetId = text(row.presetId).trim();
+    const name = text(row.name).trim();
+    if (!presetId || !name) return null;
+    return {
+      presetId,
+      name,
+      instructions: typeof row.instructions === "string" ? row.instructions : null,
+      model: this.normalizePresetModel(row.model),
+      modelFallbacks: this.normalizePresetModelList(row.modelFallbacks),
+      sortOrder: Math.max(0, Number(row.sortOrder) || 0),
+      createdAt: this.numericMs(row.createdAt),
+      updatedAt: this.numericMs(row.updatedAt),
+    };
+  }
+
+  private normalizeNativePresetConfig(value: unknown): Wire | null {
+    const row = asObject(value);
+    const presetId = text(row.presetId).trim();
+    if (!presetId) return null;
+    return {
+      presetId,
+      enabled: row.enabled === true,
+      model: this.normalizePresetModel(row.model),
+      modelFallbacks: this.normalizePresetModelList(row.modelFallbacks),
+      updatedAt: this.numericMs(row.updatedAt),
+    };
+  }
+
+  private normalizeModelPreference(value: unknown): Wire | null {
+    const row = asObject(value);
+    const kind = text(row.kind).trim();
+    const label = text(row.label).trim();
+    if (!kind || !label) return null;
+    return {
+      kind,
+      label,
+      hint: text(row.hint),
+      model: this.normalizePresetModel(row.model),
+      effort: typeof row.effort === "string" && row.effort.trim() ? row.effort : null,
+      enabled: row.enabled === true && this.normalizePresetModel(row.model) !== null,
+    };
+  }
+
+  private normalizeDelegationSnapshot(value: unknown): Wire {
+    const snapshot = asObject(value);
+    return {
+      presets: asArray(snapshot.presets).map((row) => this.normalizePresetRecord(row)).filter((row) => row !== null),
+      nativeConfigs: asArray(snapshot.nativeConfigs)
+        .map((row) => this.normalizeNativePresetConfig(row))
+        .filter((row) => row !== null),
+      modelPreferences: asArray(snapshot.modelPreferences)
+        .map((row) => this.normalizeModelPreference(row))
+        .filter((row) => row !== null),
+      revision: Math.max(0, Number(snapshot.revision) || 0),
+    };
+  }
+
+  private async presetsSnapshot(): Promise<Wire> {
+    return this.normalizeDelegationSnapshot(await this.presetsCall("kone.presetsList", {}));
+  }
+
+  private ensurePresetsSubscription(): void {
+    if (this.presetsUnsupported || this.presetsSubscription) return;
+    const subscription = this.rpc.subscribe("kone.presetsSubscribe", {}, (values) => {
+      for (const value of values) {
+        const event = asObject(value);
+        if (event.type !== "changed") continue;
+        this.emit({
+          ...this.baseEvent("presets"),
+          type: "presets.updated",
+          revision: Number(event.revision) || 0,
+        });
+      }
+    });
+    this.presetsSubscription = subscription;
+    void subscription.catch((error) => {
+      if (isKonePresetsUnavailable(error)) this.presetsUnsupported = true;
+      if (this.presetsSubscription === subscription) this.presetsSubscription = undefined;
+    });
+  }
+
+  async presetsList(): Promise<Wire[]> {
+    const snapshot = await this.presetsSnapshot();
+    this.ensurePresetsSubscription();
+    return snapshot.presets;
+  }
+
+  async presetsCreate(input: Wire): Promise<Wire | null> {
+    const result = await this.presetsCall("kone.presetsCreate", input);
+    this.ensurePresetsSubscription();
+    return this.normalizePresetRecord(result);
+  }
+
+  async presetsUpdate(input: Wire): Promise<Wire | null> {
+    const result = await this.presetsCall("kone.presetsUpdate", input);
+    this.ensurePresetsSubscription();
+    return this.normalizePresetRecord(result);
+  }
+
+  async presetsDelete(input: Wire): Promise<boolean> {
+    const result = await this.presetsCall("kone.presetsDelete", input) === true;
+    this.ensurePresetsSubscription();
+    return result;
+  }
+
+  async presetsNativeList(): Promise<Wire[]> {
+    const result = await this.presetsCall("kone.presetsNativeList", {});
+    this.ensurePresetsSubscription();
+    return asArray(result)
+      .map((row) => this.normalizeNativePresetConfig(row))
+      .filter((row) => row !== null);
+  }
+
+  async presetsNativeConfig(input: Wire): Promise<Wire | null> {
+    const result = await this.presetsCall("kone.presetsNativeConfig", input);
+    this.ensurePresetsSubscription();
+    return this.normalizeNativePresetConfig(result);
+  }
+
+  async presetsModelPreferences(): Promise<Wire[]> {
+    const result = await this.presetsCall("kone.presetsModelPreferences", {});
+    this.ensurePresetsSubscription();
+    return asArray(result)
+      .map((row) => this.normalizeModelPreference(row))
+      .filter((row) => row !== null);
+  }
+
+  async presetsSaveModelPreferences(input: Wire): Promise<Wire[] | null> {
+    const result = await this.presetsCall("kone.presetsSaveModelPreferences", input);
+    this.ensurePresetsSubscription();
+    return asArray(result)
+      .map((row) => this.normalizeModelPreference(row))
+      .filter((row) => row !== null);
   }
 
   private canonicalTaskList(value: unknown, threadId: string): Wire | null {

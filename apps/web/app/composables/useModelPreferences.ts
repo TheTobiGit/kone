@@ -114,7 +114,12 @@ export function createModelPreferenceStore(bridge: () => ModelPreferencesBridge 
     return done;
   }
 
-  return { preferences, hydrate, mutate };
+  function invalidate(): Promise<void> {
+    loading = null;
+    return hydrate();
+  }
+
+  return { preferences, hydrate, invalidate, mutate };
 }
 
 /** The slug an edit settled on, for the caller to hand back once it is saved. */
@@ -149,13 +154,26 @@ export type RouteDraft = {
 const shared = createModelPreferenceStore(() =>
   import.meta.client ? window.koneDesktop?.presets : undefined,
 );
+let modelPreferenceEventsInstalled = false;
+
+function installModelPreferenceEvents(): void {
+  if (!import.meta.client || modelPreferenceEventsInstalled) return;
+  if (!window.koneDesktop?.agent.onEvent) return;
+  modelPreferenceEventsInstalled = true;
+  window.koneDesktop.agent.onEvent((event) => {
+    if (event.type === "presets.updated") void shared.invalidate().catch(() => {});
+  });
+}
 
 export function useModelPreferences() {
   const { preferences, hydrate, mutate } = shared;
 
   // A failed read is not fatal here: the list stays on the suggestions and the
   // next edit reads again before it writes.
-  onMounted(() => void hydrate().catch(() => {}));
+  onMounted(() => {
+    installModelPreferenceEvents();
+    void hydrate().catch(() => {});
+  });
 
   /** Rules an agent can see: those switched on with a model. */
   const routedCount = computed(() => preferences.value.filter((p) => p.enabled && p.model).length);

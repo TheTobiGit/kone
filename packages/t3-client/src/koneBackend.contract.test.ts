@@ -394,3 +394,96 @@ test("bridges server-owned studio arrangement through canonical ids while stripp
   });
   expect(events[0]?.layout.rows[0]?.projectPath).toBe("/repo");
 });
+
+test("bridges server-owned presets and model rules and forwards invalidations", async () => {
+  let presetValues: ((values: Wire[]) => void) | undefined;
+  const rpcCalls: Array<{ tag: string; payload: Wire }> = [];
+  const rpc = {
+    async call(tag: string, payload: Wire) {
+      rpcCalls.push({ tag, payload });
+      if (tag === "kone.presetsList") {
+        return {
+          presets: [{
+            presetId: "preset-1",
+            name: "Reviewer",
+            instructions: "Read the diff.",
+            model: { provider: "codex", model: "showcase" },
+            modelFallbacks: [],
+            sortOrder: 0,
+            createdAt: 10,
+            updatedAt: 20,
+          }],
+          nativeConfigs: [],
+          modelPreferences: [],
+          revision: 4,
+        };
+      }
+      if (tag === "kone.presetsNativeList") {
+        return [{
+          presetId: "builtin-worker",
+          enabled: false,
+          model: null,
+          modelFallbacks: null,
+          updatedAt: 30,
+        }];
+      }
+      if (tag === "kone.presetsModelPreferences") {
+        return [{
+          kind: "frontend",
+          label: "Frontend work",
+          hint: "UI work",
+          model: { provider: "codex", model: "showcase" },
+          effort: "high",
+          enabled: true,
+        }];
+      }
+      if (tag === "kone.presetsSaveModelPreferences") return payload.preferences;
+      throw new Error(`unexpected ${tag}`);
+    },
+    async subscribe(tag: string, _payload: Wire, onValues: (values: Wire[]) => void) {
+      if (tag === "kone.presetsSubscribe") presetValues = onValues;
+      return tag;
+    },
+  };
+  const backend = new T3KoneBackend(rpc, { replayAsCodex: true });
+  const events: Wire[] = [];
+  backend.onEvent((event) => events.push(event));
+
+  expect(await backend.presetsList()).toEqual([{
+    presetId: "preset-1",
+    name: "Reviewer",
+    instructions: "Read the diff.",
+    model: { provider: "codex", model: "showcase" },
+    modelFallbacks: [],
+    sortOrder: 0,
+    createdAt: 10,
+    updatedAt: 20,
+  }]);
+  expect(await backend.presetsNativeList()).toEqual([{
+    presetId: "builtin-worker",
+    enabled: false,
+    model: null,
+    modelFallbacks: null,
+    updatedAt: 30,
+  }]);
+  expect(await backend.presetsModelPreferences()).toEqual([{
+    kind: "frontend",
+    label: "Frontend work",
+    hint: "UI work",
+    model: { provider: "codex", model: "showcase" },
+    effort: "high",
+    enabled: true,
+  }]);
+  expect(await backend.presetsSaveModelPreferences({ preferences: [] })).toEqual([]);
+  expect(rpcCalls.map((call) => call.tag)).toEqual([
+    "kone.presetsList",
+    "kone.presetsNativeList",
+    "kone.presetsModelPreferences",
+    "kone.presetsSaveModelPreferences",
+  ]);
+
+  presetValues?.([{ type: "snapshot", snapshot: { revision: 4 } }, { type: "changed", revision: 5 }]);
+  expect(events).toHaveLength(1);
+  expect(events[0]?.type).toBe("presets.updated");
+  expect(events[0]?.revision).toBe(5);
+});

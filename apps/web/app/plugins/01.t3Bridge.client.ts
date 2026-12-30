@@ -8,6 +8,7 @@ import {
   saveLocalScratchpad,
 } from "~/utils/scratchpadLocalStore";
 import { readLocalStudioPlane, writeLocalStudioPlane } from "~/utils/studioLocalStore";
+import { browserPresetFallback } from "~/utils/presetLocalStore";
 
 // Browser-dev has no Electron roster to fall back to. In the frozen desktop
 // shell no fallback is passed here deliberately: the preload dispatcher owns
@@ -102,12 +103,15 @@ export default defineNuxtPlugin({
       scratchpadOverrides,
       studio,
       studioOverrides,
+      presets,
+      presetsOverrides,
     } = createT3KoneAgentApiParts(
       base?.agent as KoneAgentApi | undefined,
       clientOptions,
       shell?.installAgentOverride ? undefined : browserRosterFallback,
       shell?.installAgentOverride ? undefined : browserScratchpadFallback,
       shell?.installAgentOverride ? undefined : browserStudioFallback,
+      shell?.installAgentOverride ? undefined : browserPresetFallback,
     );
     const noop = () => () => {};
     // Browser-dev has no native shell. These surfaces are outside the first T3
@@ -167,6 +171,7 @@ export default defineNuxtPlugin({
       roster,
       scratchpad,
       studio,
+      presets,
     } as KoneDesktopApi;
     let replaced = false;
     try {
@@ -205,6 +210,11 @@ export default defineNuxtPlugin({
         if (!method) continue;
         // SAFETY: the studio override paths are registered under the studio root.
         target.installAgentOverride(`studio.${key}`, method as (...args: never[]) => void);
+      }
+      for (const [key, method] of Object.entries(presetsOverrides)) {
+        if (!method) continue;
+        // SAFETY: the preset override paths are registered under the presets root.
+        target.installAgentOverride(`presets.${key}`, method as (...args: never[]) => void);
       }
     }
   },
