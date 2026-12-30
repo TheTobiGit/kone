@@ -23,4 +23,6 @@ export type ScratchpadSaveResult =
 
 export type ScratchpadDeleteInput = {
   scratchpadId: string;
+  /** Canonical server deletes are project-scoped; legacy local stores ignore this. */
+  projectPath?: string;
 };

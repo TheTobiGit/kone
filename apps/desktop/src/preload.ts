@@ -1141,18 +1141,22 @@ function wrapAgentMethods<T>(source: T, path: string[] = []): T {
     return ((...args: unknown[]) => {
       const override = agentOverrides.get(key);
       if (!override) return original(...args);
+      const additiveFallbackPath = key.startsWith("roster.") || key.startsWith("scratchpad.");
       const fallbackWhenAdditiveMissing = (error: unknown): unknown => {
         const message = error instanceof Error ? error.message : String(error);
-        if (
-          key.startsWith("roster.") &&
-          (message.includes("KONE_IDENTITY_UNAVAILABLE") ||
-            message.includes("Unknown request tag: kone.identity"))
-        ) {
+        const missingAdditive =
+          (key.startsWith("roster.") &&
+            (message.includes("KONE_IDENTITY_UNAVAILABLE") ||
+              message.includes("Unknown request tag: kone.identity"))) ||
+          (key.startsWith("scratchpad.") &&
+            (message.includes("KONE_SCRATCHPADS_UNAVAILABLE") ||
+              message.includes("Unknown request tag: kone.scratchpads")));
+        if (additiveFallbackPath && missingAdditive) {
           return original(...args);
         }
         throw error;
       };
-      if (key.startsWith("roster.")) {
+      if (additiveFallbackPath) {
         return Promise.resolve()
           .then(() => override(...args))
           .catch(fallbackWhenAdditiveMissing);
@@ -1171,6 +1175,7 @@ function wrapAgentMethods<T>(source: T, path: string[] = []): T {
 
 api.agent = wrapAgentMethods(api.agent);
 api.roster = wrapAgentMethods(api.roster, ["roster"]);
+api.scratchpad = wrapAgentMethods(api.scratchpad, ["scratchpad"]);
 
 const exposedApi = {
   ...api,

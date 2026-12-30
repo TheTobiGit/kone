@@ -9,6 +9,7 @@ import type {
   KoneAgentQuotaApi,
   KoneAgentUsageApi,
   KoneRosterApi,
+  KoneScratchpadApi,
   AgentUsageReport,
   QuotaCapableProvider,
   ModelDescriptor,
@@ -27,6 +28,7 @@ import {
   isKoneBoardsUnavailable,
   isKoneIdentityUnavailable,
   isKoneInboxUnavailable,
+  isKoneScratchpadsUnavailable,
   isKoneUsageAttributionUnavailable,
 } from "@kone/t3-client/koneBackend";
 
@@ -52,6 +54,8 @@ export type T3KoneAgentApiParts = {
   historyOverrides: Partial<KoneAgentHistoryApi>;
   roster: KoneRosterApi;
   rosterOverrides: Partial<KoneRosterApi>;
+  scratchpad: KoneScratchpadApi;
+  scratchpadOverrides: Partial<KoneScratchpadApi>;
 };
 
 
@@ -105,6 +109,7 @@ export function createT3KoneAgentApiParts(
   fallback: KoneAgentApi | undefined,
   options: T3BridgeClientOptions,
   rosterFallback?: KoneRosterApi,
+  scratchpadFallback?: KoneScratchpadApi,
 ): T3KoneAgentApiParts {
   const listeners = new Set<(event: RuntimeEvent) => void>();
   let socket: WebSocket | undefined;
@@ -912,6 +917,52 @@ export function createT3KoneAgentApiParts(
   };
   const roster = rosterOverrides;
 
+  const legacyScratchpad = scratchpadFallback;
+  const requireLegacyScratchpad = (): KoneScratchpadApi => {
+    if (!legacyScratchpad) throw new Error("legacy scratchpad unavailable");
+    return legacyScratchpad;
+  };
+  const canonicalScratchpadCall = async <T>(
+    canonical: () => Promise<T>,
+    daemonMethod: string,
+    args: unknown[],
+    legacy: () => Promise<T>,
+  ): Promise<T> => {
+    try {
+      if (directBackend) {
+        return await directOrDaemon(canonical, async () => await call<T>(daemonMethod, args));
+      }
+      return await call<T>(daemonMethod, args);
+    } catch (error) {
+      if (!isKoneScratchpadsUnavailable(error) || !legacyScratchpad) throw error;
+      return await legacy();
+    }
+  };
+  // SAFETY: canonical T3 owns project scratchpads when its additive kone module
+  // is present. Stock T3 reports the additive tags as unknown, and these methods
+  // then keep the shell's existing local pad as the compatibility path.
+  const scratchpadOverrides: KoneScratchpadApi = {
+    list: (input) => canonicalScratchpadCall(
+      () => directBackend!.scratchpadList(input.projectPath),
+      "scratchpad.list",
+      [input],
+      () => requireLegacyScratchpad().list(input),
+    ),
+    save: (input) => canonicalScratchpadCall(
+      () => directBackend!.scratchpadSave(input),
+      "scratchpad.save",
+      [input],
+      () => requireLegacyScratchpad().save(input),
+    ),
+    delete: (input) => canonicalScratchpadCall(
+      () => directBackend!.scratchpadDelete(input),
+      "scratchpad.delete",
+      [input],
+      () => requireLegacyScratchpad().delete(input),
+    ),
+  };
+  const scratchpad = scratchpadOverrides;
+
   // SAFETY: every method not overridden here is deliberately still served by
   // the existing bridge while the migration is feature-flagged.
   const api = {
@@ -922,7 +973,7 @@ export function createT3KoneAgentApiParts(
     quota,
     usage,
   } as KoneAgentApi;
-  return { api, overrides, historyOverrides, roster, rosterOverrides };
+  return { api, overrides, historyOverrides, roster, rosterOverrides, scratchpad, scratchpadOverrides };
 }
 
 export function createT3KoneAgentApi(

@@ -1,7 +1,12 @@
 import { desktopBridge } from "~/utils/desktopBridge";
 import { createT3KoneAgentApiParts, type T3BridgeClientOptions } from "~/utils/t3BridgeClient";
 import { createT3DpopSession } from "~/utils/t3DpopSession";
-import type { KoneAgentApi, KoneDesktopApi, KoneRosterApi } from "~/types/desktop";
+import type { KoneAgentApi, KoneDesktopApi, KoneRosterApi, KoneScratchpadApi } from "~/types/desktop";
+import {
+  deleteLocalScratchpad,
+  readLocalScratchpads,
+  saveLocalScratchpad,
+} from "~/utils/scratchpadLocalStore";
 
 // Browser-dev has no Electron roster to fall back to. In the frozen desktop
 // shell no fallback is passed here deliberately: the preload dispatcher owns
@@ -18,6 +23,16 @@ const browserRosterFallback: KoneRosterApi = {
   bind: async () => null,
   carry: async () => null,
   select: async () => {},
+};
+
+// Browser-dev's stock-T3 fallback is the pre-server localStorage pad. Electron
+// keeps its original preload implementation instead, through the override seam.
+const browserScratchpadFallback: KoneScratchpadApi = {
+  list: async ({ projectPath }) => readLocalScratchpads(projectPath),
+  save: async (input) => saveLocalScratchpad(input),
+  delete: async ({ scratchpadId, projectPath }) => {
+    if (projectPath) deleteLocalScratchpad(projectPath, scratchpadId);
+  },
 };
 
 // Feature-flagged backend seam: with the bridge enabled, the T3-backed agent
@@ -71,10 +86,13 @@ export default defineNuxtPlugin({
       historyOverrides,
       roster,
       rosterOverrides,
+      scratchpad,
+      scratchpadOverrides,
     } = createT3KoneAgentApiParts(
       base?.agent as KoneAgentApi | undefined,
       clientOptions,
       shell?.installAgentOverride ? undefined : browserRosterFallback,
+      shell?.installAgentOverride ? undefined : browserScratchpadFallback,
     );
     const noop = () => () => {};
     // Browser-dev has no native shell. These surfaces are outside the first T3
@@ -86,11 +104,6 @@ export default defineNuxtPlugin({
       system: {
         username: async () => null,
         reveal: async () => {},
-      },
-      scratchpad: {
-        list: async () => [],
-        save: async () => null,
-        delete: async () => {},
       },
       jev: {
         status: async () => ({ configured: false, model: "" }),
@@ -137,6 +150,7 @@ export default defineNuxtPlugin({
       platform: shell?.platform ?? "web",
       agent,
       roster,
+      scratchpad,
     } as KoneDesktopApi;
     let replaced = false;
     try {
@@ -165,6 +179,11 @@ export default defineNuxtPlugin({
         if (!method) continue;
         // SAFETY: the roster override paths are registered under the roster root.
         target.installAgentOverride(`roster.${key}`, method as (...args: never[]) => void);
+      }
+      for (const [key, method] of Object.entries(scratchpadOverrides)) {
+        if (!method) continue;
+        // SAFETY: the scratchpad override paths are registered under the scratchpad root.
+        target.installAgentOverride(`scratchpad.${key}`, method as (...args: never[]) => void);
       }
     }
   },

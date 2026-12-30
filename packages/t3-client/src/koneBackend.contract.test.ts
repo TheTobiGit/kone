@@ -179,3 +179,129 @@ test("reads server-owned crew boards in kone's project-path shape and forwards i
   expect(events[0]?.part).toBe("row");
   expect(events[0]?.threadId).toBe(child.id);
 });
+
+test("bridges server-owned scratchpads through canonical project ids and live saved events", async () => {
+  let scratchpadValues: ((values: Wire[]) => void) | undefined;
+  const rpcCalls: Array<{ tag: string; payload: Wire }> = [];
+  const rpc = {
+    async call(tag: string, payload: Wire) {
+      rpcCalls.push({ tag, payload });
+      if (tag === "kone.scratchpadsList") {
+        return [{
+          id: "pad-1",
+          projectId: project.id,
+          title: "Scratchpad",
+          body: "server notes",
+          createdAt: 10,
+          updatedAt: 20,
+          sortIndex: 0,
+          revision: 2,
+        }];
+      }
+      if (tag === "kone.scratchpadsSave") {
+        return payload.expectedRevision === 2
+          ? { conflict: 3 }
+          : { savedAt: 30, revision: 3 };
+      }
+      if (tag === "kone.scratchpadsDelete") return true;
+      throw new Error(`unexpected ${tag}`);
+    },
+    async subscribe(tag: string, _payload: Wire, onValues: (values: Wire[]) => void) {
+      if (tag === "orchestration.subscribeShell") {
+        onValues([{ kind: "snapshot", snapshot: { projects: [project], threads: [parent], archivedThreads: [] } }]);
+      }
+      if (tag === "kone.scratchpadsSubscribe") scratchpadValues = onValues;
+      return tag;
+    },
+  };
+  const backend = new T3KoneBackend(rpc, { replayAsCodex: true });
+  const events: Wire[] = [];
+  backend.onEvent((event) => events.push(event));
+
+  const records = await backend.scratchpadList("/repo");
+  expect(records).toEqual([{
+    id: "pad-1",
+    projectPath: "/repo",
+    title: "Scratchpad",
+    body: "server notes",
+    createdAt: 10,
+    updatedAt: 20,
+    sortIndex: 0,
+    revision: 2,
+  }]);
+
+  expect(await backend.scratchpadSave({
+    scratchpadId: "pad-1",
+    projectPath: "/repo",
+    title: "Scratchpad",
+    body: "updated",
+  })).toEqual({ savedAt: 30, revision: 3 });
+  expect(await backend.scratchpadSave({
+    scratchpadId: "pad-1",
+    projectPath: "/repo",
+    title: "Scratchpad",
+    body: "updated",
+    expectedRevision: 2,
+  })).toEqual({ conflict: 3 });
+  await backend.scratchpadDelete({ scratchpadId: "pad-1" });
+
+  expect(rpcCalls.map((call) => [call.tag, call.payload.projectId])).toEqual([
+    ["kone.scratchpadsList", project.id],
+    ["kone.scratchpadsSave", project.id],
+    ["kone.scratchpadsSave", project.id],
+    ["kone.scratchpadsDelete", project.id],
+  ]);
+
+  scratchpadValues?.([{
+    type: "saved",
+    projectId: project.id,
+    scratchpadId: "pad-1",
+    title: "Scratchpad",
+    body: "agent notes",
+    revision: 4,
+    savedAt: 40,
+    writer: { providerInstanceId: "codex", model: "showcase" },
+  }]);
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    type: "scratchpad.updated",
+    scratchpadId: "pad-1",
+    projectPath: "/repo",
+    body: "agent notes",
+    revision: 4,
+    savedAt: 40,
+    writer: { provider: "codex", model: "showcase" },
+  });
+});
+
+test("creates the canonical project before a first server-owned scratchpad save", async () => {
+  const rpcCalls: Array<{ tag: string; payload: Wire }> = [];
+  const rpc = {
+    async call(tag: string, payload: Wire) {
+      rpcCalls.push({ tag, payload });
+      if (tag === "projects.mutate") return { ...project, id: payload.projectId, workspaceRoot: payload.workspaceRoot };
+      if (tag === "kone.scratchpadsSave") return { savedAt: 10, revision: 1 };
+      throw new Error(`unexpected ${tag}`);
+    },
+    async subscribe(tag: string, _payload: Wire, onValues: (values: Wire[]) => void) {
+      if (tag === "orchestration.subscribeShell") {
+        onValues([{ kind: "snapshot", snapshot: { projects: [], threads: [], archivedThreads: [] } }]);
+      }
+      return tag;
+    },
+  };
+  const backend = new T3KoneBackend(rpc, { replayAsCodex: true });
+
+  expect(await backend.scratchpadList("/new-repo")).toEqual([]);
+  expect(await backend.scratchpadSave({
+    scratchpadId: "pad-new",
+    projectPath: "/new-repo",
+    title: "Scratchpad",
+    body: "first note",
+  })).toEqual({ savedAt: 10, revision: 1 });
+
+  const mutate = rpcCalls.find((call) => call.tag === "projects.mutate");
+  const save = rpcCalls.find((call) => call.tag === "kone.scratchpadsSave");
+  expect(mutate?.payload.workspaceRoot).toBe("/new-repo");
+  expect(save?.payload.projectId).toBe(mutate?.payload.projectId);
+});

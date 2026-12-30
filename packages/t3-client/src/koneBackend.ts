@@ -135,6 +135,15 @@ export function isKoneBoardsUnavailable(error: unknown): boolean {
   );
 }
 
+export const KONE_SCRATCHPADS_UNAVAILABLE = "KONE_SCRATCHPADS_UNAVAILABLE";
+
+export function isKoneScratchpadsUnavailable(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message.includes(KONE_SCRATCHPADS_UNAVAILABLE) ||
+    error.message.includes("Unknown request tag: kone.scratchpads")
+  );
+}
+
 const isUnknownRpc = (error: unknown, tag: string): boolean =>
   error instanceof Error && error.message.includes(`Unknown request tag: ${tag}`);
 
@@ -175,8 +184,13 @@ export class T3KoneBackend {
   private readonly inboxSubscribing = new Set<string>();
   private readonly boardSubscriptions = new Set<string>();
   private readonly boardSubscribing = new Set<string>();
+  private readonly scratchpadSubscriptions = new Set<string>();
+  private readonly scratchpadSubscribing = new Set<string>();
+  private readonly scratchpadPendingProjects = new Map<string, string>();
+  private readonly scratchpadProjectPaths = new Map<string, string>();
   private inboxUnsupported = false;
   private boardsUnsupported = false;
+  private scratchpadsUnsupported = false;
   private identityUnsupported = false;
   private contractsUnsupported = false;
   private readonly contractRecordCache = new Map<string, Wire | null>();
@@ -295,7 +309,14 @@ export class T3KoneBackend {
     const merged = { ...this.projects.get(id), ...project };
     this.projects.set(id, merged);
     const root = text(merged.workspaceRoot);
-    if (root) this.projectsByRoot.set(root, merged);
+    if (root) {
+      this.projectsByRoot.set(root, merged);
+      const scratchpadProjectPath = this.scratchpadPendingProjects.get(root);
+      if (scratchpadProjectPath) {
+        this.scratchpadPendingProjects.delete(root);
+        void this.ensureScratchpadSubscription(id, scratchpadProjectPath).catch(() => undefined);
+      }
+    }
   }
 
   private upsertThread(thread: Wire): void {
@@ -2782,6 +2803,161 @@ export class T3KoneBackend {
       if (isKoneBoardsUnavailable(error)) {
         this.boardsUnsupported = true;
         throw this.boardsUnavailableError();
+      }
+      throw error;
+    }
+  }
+
+
+  private scratchpadsUnavailableError(): Error {
+    return new Error(KONE_SCRATCHPADS_UNAVAILABLE);
+  }
+
+  private numericMs(value: unknown, fallback = Date.now()): number {
+    return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+  }
+
+  private normalizeScratchpad(value: unknown, projectPath: string): Wire {
+    const row = asObject(value);
+    return {
+      id: text(row.id),
+      projectPath,
+      title: nonEmpty(row.title, "Scratchpad"),
+      body: text(row.body),
+      createdAt: this.numericMs(row.createdAt, 0),
+      updatedAt: this.numericMs(row.updatedAt, 0),
+      sortIndex: Math.max(0, Number(row.sortIndex) || 0),
+      revision: Math.max(1, Number(row.revision) || 1),
+    };
+  }
+
+  private normalizeScratchpadWriter(value: unknown): Wire | null {
+    if (value === null || typeof value !== "object") return null;
+    const row = asObject(value);
+    const provider = this.canonicalProvider(row.providerInstanceId) ?? "codex";
+    return {
+      provider,
+      ...(text(row.model) ? { model: text(row.model) } : {}),
+    };
+  }
+
+  private async scratchpadProject(projectPath: string, create: boolean): Promise<Wire | null> {
+    await this.ensureShell();
+    const canonicalProjectPath = this.t3ProjectPath(projectPath);
+    const existing = this.projectsByRoot.get(canonicalProjectPath);
+    if (existing) return existing;
+    if (!create) return null;
+    return await this.ensureProject(projectPath);
+  }
+
+  private async ensureScratchpadSubscription(projectId: string, projectPath: string): Promise<void> {
+    if (this.scratchpadsUnsupported) throw this.scratchpadsUnavailableError();
+    if (this.scratchpadSubscriptions.has(projectId) || this.scratchpadSubscribing.has(projectId)) return;
+    this.scratchpadSubscribing.add(projectId);
+    try {
+      await this.rpc.subscribe("kone.scratchpadsSubscribe", { projectId }, (values) => {
+        for (const value of values) {
+          const event = asObject(value);
+          if (event.type !== "saved") continue;
+          const scratchpadId = text(event.scratchpadId);
+          if (!scratchpadId) continue;
+          const writer = this.normalizeScratchpadWriter(event.writer);
+          this.emit({
+            ...this.baseEvent(`scratchpad:${projectId}`, writer?.provider),
+            type: "scratchpad.updated",
+            scratchpadId,
+            projectPath,
+            title: nonEmpty(event.title, "Scratchpad"),
+            body: text(event.body),
+            revision: Math.max(1, Number(event.revision) || 1),
+            savedAt: this.numericMs(event.savedAt),
+            writer,
+          });
+        }
+      });
+      this.scratchpadSubscriptions.add(projectId);
+    } catch (error) {
+      if (isKoneScratchpadsUnavailable(error)) {
+        this.scratchpadsUnsupported = true;
+        throw this.scratchpadsUnavailableError();
+      }
+      throw error;
+    } finally {
+      this.scratchpadSubscribing.delete(projectId);
+    }
+  }
+
+  /** Server-owned project scratchpads. Stock T3 throws KONE_SCRATCHPADS_UNAVAILABLE
+   * so the shell can keep its local compatibility store. */
+  async scratchpadList(projectPath: string): Promise<Wire[]> {
+    if (this.scratchpadsUnsupported) throw this.scratchpadsUnavailableError();
+    const project = await this.scratchpadProject(projectPath, false);
+    const projectId = text(project?.id);
+    if (!projectId) {
+      this.scratchpadPendingProjects.set(this.t3ProjectPath(projectPath), projectPath);
+      return [];
+    }
+    await this.ensureScratchpadSubscription(projectId, projectPath);
+    try {
+      const records = asArray(await this.rpc.call("kone.scratchpadsList", { projectId }))
+        .map((row) => this.normalizeScratchpad(row, projectPath))
+        .filter((row) => row.id);
+      for (const record of records) this.scratchpadProjectPaths.set(record.id, projectPath);
+      return records;
+    } catch (error) {
+      if (isKoneScratchpadsUnavailable(error)) {
+        this.scratchpadsUnsupported = true;
+        throw this.scratchpadsUnavailableError();
+      }
+      throw error;
+    }
+  }
+
+  async scratchpadSave(input: Wire): Promise<Wire | null> {
+    if (this.scratchpadsUnsupported) throw this.scratchpadsUnavailableError();
+    const projectPath = text(input.projectPath);
+    const project = await this.scratchpadProject(projectPath, true);
+    const projectId = text(project?.id);
+    const scratchpadId = text(input.scratchpadId);
+    if (!projectId || !scratchpadId) return null;
+    await this.ensureScratchpadSubscription(projectId, projectPath);
+    this.scratchpadProjectPaths.set(scratchpadId, projectPath);
+    try {
+      const result = asObject(await this.rpc.call("kone.scratchpadsSave", {
+        scratchpadId,
+        projectId,
+        title: nonEmpty(input.title, "Scratchpad"),
+        body: text(input.body),
+        ...(input.expectedRevision === undefined ? {} : { expectedRevision: Number(input.expectedRevision) || 0 }),
+      }));
+      if (typeof result.conflict === "number") return { conflict: result.conflict };
+      if (typeof result.savedAt === "number" && typeof result.revision === "number") {
+        return { savedAt: result.savedAt, revision: result.revision };
+      }
+      return null;
+    } catch (error) {
+      if (isKoneScratchpadsUnavailable(error)) {
+        this.scratchpadsUnsupported = true;
+        throw this.scratchpadsUnavailableError();
+      }
+      throw error;
+    }
+  }
+
+  async scratchpadDelete(input: Wire): Promise<void> {
+    if (this.scratchpadsUnsupported) throw this.scratchpadsUnavailableError();
+    const projectPath = text(input.projectPath) || this.scratchpadProjectPaths.get(text(input.scratchpadId)) || "";
+    if (!projectPath) return;
+    const project = await this.scratchpadProject(projectPath, false);
+    const projectId = text(project?.id);
+    const scratchpadId = text(input.scratchpadId);
+    if (!projectId || !scratchpadId) return;
+    try {
+      await this.rpc.call("kone.scratchpadsDelete", { scratchpadId, projectId });
+    } catch (error) {
+      if (isKoneScratchpadsUnavailable(error)) {
+        this.scratchpadsUnsupported = true;
+        throw this.scratchpadsUnavailableError();
       }
       throw error;
     }

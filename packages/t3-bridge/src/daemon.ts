@@ -562,6 +562,13 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.inboxHistory(text(args[0]), Number(args[1]) || 20);
       case "agent.boardsList":
         return await this.boardsList(text(args[0]));
+      case "scratchpad.list":
+        return await this.scratchpadList(text(asObject(args[0]).projectPath));
+      case "scratchpad.save":
+        return await this.scratchpadSave(asObject(args[0]));
+      case "scratchpad.delete":
+        await this.scratchpadDelete(asObject(args[0]));
+        return null;
       case "agent.tasks.get":
         return await this.taskList(text(args[0]));
       case "agent.queuedTurns":
