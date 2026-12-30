@@ -63,6 +63,27 @@ const asArray = (value: unknown): Wire[] => (Array.isArray(value) ? value : []);
 const asObject = (value: unknown): Wire => (typeof value === "object" && value !== null ? value : {});
 const uuid = (): string => crypto.randomUUID();
 
+const contractTermsFromRecord = (value: unknown): Wire | undefined => {
+  const row = asObject(value);
+  const terms = {
+    name: text(row.name),
+    role: text(row.role),
+    instructions: text(row.instructions),
+    scope: text(row.scope),
+    deliverable: text(row.deliverable),
+    doneCriteria: text(row.doneCriteria),
+  };
+  if (
+    !terms.name.trim() || terms.name.length > 60
+    || !terms.role.trim() || terms.role.length > 120
+    || !terms.instructions.trim() || terms.instructions.length > 4000
+    || !terms.scope.trim() || terms.scope.length > 4000
+    || !terms.deliverable.trim() || terms.deliverable.length > 4000
+    || !terms.doneCriteria.trim() || terms.doneCriteria.length > 4000
+  ) return undefined;
+  return terms;
+};
+
 function base64Bytes(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value);
   const bytes = new Uint8Array(new ArrayBuffer(binary.length));
@@ -85,8 +106,10 @@ export function isKoneIdentityUnavailable(error: unknown): boolean {
   );
 }
 
-const isUnknownIdentityRpc = (error: unknown): boolean =>
-  error instanceof Error && error.message.includes("Unknown request tag: kone.identity");
+const isUnknownRpc = (error: unknown, tag: string): boolean =>
+  error instanceof Error && error.message.includes(`Unknown request tag: ${tag}`);
+
+const isUnknownIdentityRpc = (error: unknown): boolean => isUnknownRpc(error, "kone.identity");
 
 /** Shared canonical-control-plane backend used by the T3-native shell and the
  * temporary compatibility daemon. It owns T3 project/thread identity directly. */
@@ -120,6 +143,8 @@ export class T3KoneBackend {
   private readonly taskListSubscriptions = new Set<string>();
   private readonly taskListSubscribing = new Set<string>();
   private identityUnsupported = false;
+  private contractsUnsupported = false;
+  private readonly contractTermsCache = new Map<string, Wire | null>();
   private identitySubscription: Promise<number | string> | undefined;
   private readonly listeners = new Set<(event: Wire) => void>();
   private canonicalEventKey: string | undefined;
@@ -2006,6 +2031,68 @@ export class T3KoneBackend {
     }
   }
 
+  /** Contract terms are additive kone-server metadata. They are immutable once
+   * accepted, so positive and negative answers are safe to cache for this
+   * backend instance; a stock T3 server simply has no contract rows. */
+  private async contractTermsByThread(threadIds: readonly string[]): Promise<Map<string, Wire>> {
+    const result = new Map<string, Wire>();
+    const wanted = [...new Set(threadIds.filter((threadId) => threadId.length > 0))];
+    const missing: string[] = [];
+    for (const threadId of wanted) {
+      if (!this.contractTermsCache.has(threadId)) {
+        missing.push(threadId);
+        continue;
+      }
+      const terms = this.contractTermsCache.get(threadId);
+      if (terms) result.set(threadId, terms);
+    }
+    if (missing.length === 0 || this.contractsUnsupported) return result;
+    for (let offset = 0; offset < missing.length; offset += 128) {
+      const chunk = missing.slice(offset, offset + 128);
+      try {
+        const rows = asArray(await this.rpc.call("kone.contractsGet", { threadIds: chunk }));
+        const returned = new Set<string>();
+        for (const row of rows) {
+          const threadId = text(row.threadId);
+          if (!chunk.includes(threadId)) continue;
+          returned.add(threadId);
+          const terms = contractTermsFromRecord(row) ?? null;
+          this.contractTermsCache.set(threadId, terms);
+          if (terms) result.set(threadId, terms);
+        }
+        for (const threadId of chunk) {
+          if (!returned.has(threadId)) this.contractTermsCache.set(threadId, null);
+        }
+      } catch (error) {
+        // Contract labels are additive; a transient extension failure must not
+        // take the canonical thread surface down with it.
+        if (isUnknownRpc(error, "kone.contractsGet")) {
+          this.contractsUnsupported = true;
+          break;
+        }
+      }
+    }
+    return result;
+  }
+
+  private async enrichSpawnedRowsWithContracts(rows: Wire[]): Promise<void> {
+    const contracts = await this.contractTermsByThread(rows.map((row) => text(row.threadId)));
+    for (const row of rows) {
+      const terms = contracts.get(text(row.threadId));
+      if (!terms) continue;
+      row.handOff = "contract";
+      row.agentName = terms.name;
+    }
+  }
+
+  private async attachContractMetadata(rows: Wire[]): Promise<void> {
+    const contracts = await this.contractTermsByThread(rows.map((row) => text(row.threadId)));
+    for (const row of rows) {
+      const terms = contracts.get(text(row.threadId));
+      if (terms) row.contract = terms;
+    }
+  }
+
   private threadMeta(threadId: string): Wire {
     return this.shellThreads.get(threadId) ?? {};
   }
@@ -2055,6 +2142,7 @@ export class T3KoneBackend {
     const editForkSource = this.editForkSources.get(text(thread.id));
     const sideChat = lineage.sideChat === true && text(lineage.parentThreadId);
     const continuation = !sideChat && (editForkSource || (text(lineage.relationshipToParent) === "fork" && text(lineage.parentThreadId)));
+    const contract = this.contractTermsCache.get(text(thread.id));
     return {
       threadId: text(thread.id),
       projectPath: this.koneProjectPath(projectPath),
@@ -2073,6 +2161,7 @@ export class T3KoneBackend {
       ...(lastVisitedAt !== null ? { lastVisitedAt } : {}),
       doneAt: settledAt,
       ...(text(thread.title) ? { title: text(thread.title) } : {}),
+      ...(contract ? { contract } : {}),
       ...(text(latest.text) ? { snippet: text(latest.text).slice(0, 240) } : {}),
       ...(sideChat ? {
         sourceThreadId: text(lineage.parentThreadId),
@@ -2119,6 +2208,7 @@ export class T3KoneBackend {
       const shell = this.threadMeta(threadId);
       const row = t3SpawnedThread(shell, this.options.replayAsCodex);
       if (!row) return;
+      await this.enrichSpawnedRowsWithContracts([row]);
       const pending = asObject(shell.pendingRuntimeRequest);
       if (text(pending.id)) {
         const projection = await this.maybeProjection(threadId);
@@ -2134,6 +2224,8 @@ export class T3KoneBackend {
         row.detail,
         text(pending.id),
         row.gate?.kind,
+        row.handOff,
+        row.agentName,
       ]);
       if (this.spawnedEventRows.get(threadId) === fingerprint) return;
       const existed = this.spawnedEventRows.has(threadId);
@@ -2210,6 +2302,7 @@ export class T3KoneBackend {
       }
       rows.push(row);
     }
+    await this.enrichSpawnedRowsWithContracts(rows);
     rows.sort((left, right) => left.createdAt - right.createdAt || text(left.threadId).localeCompare(text(right.threadId)));
     return rows;
   }
@@ -2221,6 +2314,7 @@ export class T3KoneBackend {
       const meta = t3SpawnedThreadMeta(shell, projectPath, this.options.replayAsCodex);
       if (meta) items.push(meta);
     }
+    await this.attachContractMetadata(items);
     return t3SpawnedChildrenPage(items, options);
   }
 
@@ -2235,6 +2329,7 @@ export class T3KoneBackend {
       rows.push(this.metaFromT3(thread));
     }
     rows.sort((a, b) => (b.lastActivityAt ?? b.updatedAt) - (a.lastActivityAt ?? a.updatedAt));
+    await this.attachContractMetadata(rows);
     return rows;
   }
 
@@ -2275,6 +2370,7 @@ export class T3KoneBackend {
     const shell = this.threadMeta(threadId);
     const mergedThread = { ...shell, ...asObject(projection.thread) };
     const meta = this.metaFromT3(mergedThread);
+    await this.attachContractMetadata([meta]);
     const blocks = t3ProjectionBlocks(projection);
     await this.hydrateSubagentTranscripts(blocks, projection);
     return { ...meta, blocks };
