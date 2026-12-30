@@ -127,3 +127,55 @@ test("reads server-owned inbox rows and forwards live invalidations", async () =
   expect(events[0]?.type).toBe("thread.inbox-changed");
   expect(events[0]?.threadId).toBe(parent.id);
 });
+
+test("reads server-owned crew boards in kone's project-path shape and forwards invalidations", async () => {
+  let boardValues: ((values: Wire[]) => void) | undefined;
+  const rpc = {
+    async call(tag: string, payload: Wire) {
+      if (tag === "kone.boardsList") {
+        expect(payload).toEqual({ projectId: project.id });
+        return [{
+          board: {
+            boardId: "board_1",
+            ownerThreadId: parent.id,
+            projectId: project.id,
+            title: "Release crew",
+            brief: "Coordinate it.",
+            revision: 2,
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          ownerName: "Owner",
+          members: [{ boardId: "board_1", threadId: child.id, name: "Member", access: "rows", grantedByThreadId: parent.id, rulesSeenRevision: 2 }],
+          rules: [{ boardId: "board_1", ruleId: "r1", text: "Keep rows current.", version: 1, changedAtRevision: 2, retired: false, updatedAt: 2 }],
+          rows: [{ boardId: "board_1", rowId: "w1", item: "Cut candidate", ownerThreadId: child.id, ownerName: "Member", branch: "release", commit: null, state: "building", nextStep: null, revision: 1, updatedAt: 2, updatedByThreadId: child.id }],
+        }];
+      }
+      throw new Error(`unexpected ${tag}`);
+    },
+    async subscribe(tag: string, _payload: Wire, onValues: (values: Wire[]) => void) {
+      if (tag === "orchestration.subscribeShell") {
+        onValues([{ kind: "snapshot", snapshot: { projects: [project], threads: [parent], archivedThreads: [] } }]);
+      }
+      if (tag === "kone.boardsSubscribe") boardValues = onValues;
+      return tag;
+    },
+  };
+  const backend = new T3KoneBackend(rpc, { replayAsCodex: true });
+  const events: Wire[] = [];
+  backend.onEvent((event) => events.push(event));
+
+  const boards = await backend.boardsList("/repo");
+  expect(boards).toHaveLength(1);
+  expect(boards[0]?.board.projectPath).toBe("/repo");
+  expect(boards[0]?.board.projectId).toBeUndefined();
+  expect(boards[0]?.ownerName).toBe("Owner");
+  expect(boards[0]?.rows[0]?.ownerName).toBe("Member");
+
+  boardValues?.([{ type: "snapshot", projectId: project.id }, { type: "changed", projectId: project.id, boardId: "board_1", part: "row", threadId: child.id }]);
+  expect(events).toHaveLength(1);
+  expect(events[0]?.type).toBe("board.updated");
+  expect(events[0]?.projectPath).toBe("/repo");
+  expect(events[0]?.part).toBe("row");
+  expect(events[0]?.threadId).toBe(child.id);
+});

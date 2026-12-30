@@ -126,6 +126,15 @@ export function isKoneInboxUnavailable(error: unknown): boolean {
   );
 }
 
+export const KONE_BOARDS_UNAVAILABLE = "KONE_BOARDS_UNAVAILABLE";
+
+export function isKoneBoardsUnavailable(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message.includes(KONE_BOARDS_UNAVAILABLE) ||
+    error.message.includes("Unknown request tag: kone.boards")
+  );
+}
+
 const isUnknownRpc = (error: unknown, tag: string): boolean =>
   error instanceof Error && error.message.includes(`Unknown request tag: ${tag}`);
 
@@ -164,7 +173,10 @@ export class T3KoneBackend {
   private readonly taskListSubscribing = new Set<string>();
   private readonly inboxSubscriptions = new Set<string>();
   private readonly inboxSubscribing = new Set<string>();
+  private readonly boardSubscriptions = new Set<string>();
+  private readonly boardSubscribing = new Set<string>();
   private inboxUnsupported = false;
+  private boardsUnsupported = false;
   private identityUnsupported = false;
   private contractsUnsupported = false;
   private readonly contractRecordCache = new Map<string, Wire | null>();
@@ -2691,6 +2703,85 @@ export class T3KoneBackend {
       if (isKoneInboxUnavailable(error)) {
         this.inboxUnsupported = true;
         throw this.inboxUnavailableError();
+      }
+      throw error;
+    }
+  }
+
+  private boardsUnavailableError(): Error {
+    return new Error(KONE_BOARDS_UNAVAILABLE);
+  }
+
+  private normalizeBoardView(value: unknown, projectPath: string): Wire {
+    const view = asObject(value);
+    const board = { ...asObject(view.board), projectPath };
+    delete board.projectId;
+    return {
+      ...view,
+      board,
+      members: asArray(view.members),
+      rules: asArray(view.rules),
+      rows: asArray(view.rows),
+    };
+  }
+
+  private async canonicalProjectForBoards(projectPath: string): Promise<Wire> {
+    await this.ensureShell();
+    const canonicalProjectPath = this.t3ProjectPath(projectPath);
+    const project = this.projectsByRoot.get(canonicalProjectPath);
+    if (!project) {
+      throw new Error(`${KONE_BOARDS_UNAVAILABLE}: no canonical T3 project exists for ${projectPath}`);
+    }
+    return project;
+  }
+
+  private async ensureBoardSubscription(projectId: string, projectPath: string): Promise<void> {
+    if (this.boardsUnsupported) throw this.boardsUnavailableError();
+    if (this.boardSubscriptions.has(projectId) || this.boardSubscribing.has(projectId)) return;
+    this.boardSubscribing.add(projectId);
+    try {
+      await this.rpc.subscribe("kone.boardsSubscribe", { projectId }, (values) => {
+        for (const value of values) {
+          const event = asObject(value);
+          if (event.type !== "changed") continue;
+          const boardId = text(event.boardId);
+          const part = text(event.part);
+          if (!boardId || (part !== "board" && part !== "members" && part !== "rule" && part !== "row")) continue;
+          this.emit({
+            ...this.baseEvent(text(event.threadId) || boardId),
+            type: "board.updated",
+            boardId,
+            projectPath,
+            part,
+          });
+        }
+      });
+      this.boardSubscriptions.add(projectId);
+    } catch (error) {
+      if (isKoneBoardsUnavailable(error)) {
+        this.boardsUnsupported = true;
+        throw this.boardsUnavailableError();
+      }
+      throw error;
+    } finally {
+      this.boardSubscribing.delete(projectId);
+    }
+  }
+
+  /** Server-owned crew boards for a canonical project. Stock T3 throws
+   * KONE_BOARDS_UNAVAILABLE so the shell can keep its local compatibility store. */
+  async boardsList(projectPath: string): Promise<Wire[]> {
+    if (this.boardsUnsupported) throw this.boardsUnavailableError();
+    const project = await this.canonicalProjectForBoards(projectPath);
+    const projectId = text(project.id);
+    await this.ensureBoardSubscription(projectId, projectPath);
+    try {
+      return asArray(await this.rpc.call("kone.boardsList", { projectId }))
+        .map((row) => this.normalizeBoardView(row, projectPath));
+    } catch (error) {
+      if (isKoneBoardsUnavailable(error)) {
+        this.boardsUnsupported = true;
+        throw this.boardsUnavailableError();
       }
       throw error;
     }

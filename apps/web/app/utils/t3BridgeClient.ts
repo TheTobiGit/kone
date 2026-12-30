@@ -24,6 +24,7 @@ import type {
 import { createT3DirectRpcClient, type T3DirectTicketMint } from "~/utils/t3DirectRpcClient";
 import {
   T3KoneBackend,
+  isKoneBoardsUnavailable,
   isKoneIdentityUnavailable,
   isKoneInboxUnavailable,
   isKoneUsageAttributionUnavailable,
@@ -669,6 +670,20 @@ export function createT3KoneAgentApiParts(
         return await call("agent.inboxHistory", [threadId, limit]);
       } catch (error) {
         if (isKoneInboxUnavailable(error) && fallback?.inboxHistory) return await fallback.inboxHistory(threadId, limit);
+        throw error;
+      }
+    },
+    boardsList: async (projectPath) => {
+      try {
+        if (directBackend) {
+          return await directOrDaemon(
+            () => directBackend.boardsList(projectPath),
+            () => call("agent.boardsList", [projectPath]),
+          );
+        }
+        return await call("agent.boardsList", [projectPath]);
+      } catch (error) {
+        if (isKoneBoardsUnavailable(error) && fallback?.boardsList) return await fallback.boardsList(projectPath);
         throw error;
       }
     },

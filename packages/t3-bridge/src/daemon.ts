@@ -560,6 +560,8 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.inboxList(text(args[0]));
       case "agent.inboxHistory":
         return await this.inboxHistory(text(args[0]), Number(args[1]) || 20);
+      case "agent.boardsList":
+        return await this.boardsList(text(args[0]));
       case "agent.tasks.get":
         return await this.taskList(text(args[0]));
       case "agent.queuedTurns":
