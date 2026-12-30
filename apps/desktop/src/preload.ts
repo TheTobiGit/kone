@@ -1115,7 +1115,7 @@ const api = {
   },
 };
 
-// oxlint-disable anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening
+// oxlint-disable anti-slop/no-unknown-returns, anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening
 // The contextBridge method-override seam is intentionally structural: function
 // values cross worlds as opaque proxies, while each registered path keeps the
 // statically typed method contract declared by the surrounding agent API.
@@ -1140,8 +1140,24 @@ function wrapAgentMethods<T>(source: T, path: string[] = []): T {
     // SAFETY: T is the original function type; the wrapper is signature-compatible.
     return ((...args: unknown[]) => {
       const override = agentOverrides.get(key);
-      if (override) return override(...args);
-      return original(...args);
+      if (!override) return original(...args);
+      const fallbackWhenAdditiveMissing = (error: unknown): unknown => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (
+          key.startsWith("roster.") &&
+          (message.includes("KONE_IDENTITY_UNAVAILABLE") ||
+            message.includes("Unknown request tag: kone.identity"))
+        ) {
+          return original(...args);
+        }
+        throw error;
+      };
+      if (key.startsWith("roster.")) {
+        return Promise.resolve()
+          .then(() => override(...args))
+          .catch(fallbackWhenAdditiveMissing);
+      }
+      return override(...args);
     }) as T;
   }
   if (!isMethodContainer(source)) return source;
@@ -1154,6 +1170,7 @@ function wrapAgentMethods<T>(source: T, path: string[] = []): T {
 }
 
 api.agent = wrapAgentMethods(api.agent);
+api.roster = wrapAgentMethods(api.roster, ["roster"]);
 
 const exposedApi = {
   ...api,
@@ -1165,5 +1182,5 @@ const exposedApi = {
   },
 };
 
-// oxlint-enable anti-slop/no-unknown-returns, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening
+// oxlint-enable anti-slop/no-unknown-returns, anti-slop/no-unknown-parameters, anti-slop/no-unsafe-dictionary-type, anti-slop/no-runtime-typeof, anti-slop/no-chained-type-assertions, anti-slop/no-known-value-widening
 contextBridge.exposeInMainWorld("koneDesktop", exposedApi);

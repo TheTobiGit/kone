@@ -8,6 +8,7 @@ import type {
   KoneAgentSkillsApi,
   KoneAgentQuotaApi,
   KoneAgentUsageApi,
+  KoneRosterApi,
   AgentUsageReport,
   QuotaCapableProvider,
   ModelDescriptor,
@@ -21,7 +22,7 @@ import type {
   UserInputAnswerAttachments,
 } from "~/types/desktop";
 import { createT3DirectRpcClient, type T3DirectTicketMint } from "~/utils/t3DirectRpcClient";
-import { T3KoneBackend, isKoneUsageAttributionUnavailable } from "@kone/t3-client/koneBackend";
+import { T3KoneBackend, isKoneIdentityUnavailable, isKoneUsageAttributionUnavailable } from "@kone/t3-client/koneBackend";
 
 export type T3BridgeClientOptions = {
   url: string;
@@ -43,6 +44,8 @@ export type T3KoneAgentApiParts = {
   api: KoneAgentApi;
   overrides: Partial<KoneAgentApi>;
   historyOverrides: Partial<KoneAgentHistoryApi>;
+  roster: KoneRosterApi;
+  rosterOverrides: Partial<KoneRosterApi>;
 };
 
 
@@ -95,6 +98,7 @@ function emptyUsageReport(input: UsageReportInput): AgentUsageReport {
 export function createT3KoneAgentApiParts(
   fallback: KoneAgentApi | undefined,
   options: T3BridgeClientOptions,
+  rosterFallback?: KoneRosterApi,
 ): T3KoneAgentApiParts {
   const listeners = new Set<(event: RuntimeEvent) => void>();
   let socket: WebSocket | undefined;
@@ -758,6 +762,100 @@ export function createT3KoneAgentApiParts(
     },
   } as KoneAgentUsageApi;
 
+  const legacyRoster = rosterFallback;
+  const requireLegacyRoster = (): KoneRosterApi => {
+    if (!legacyRoster) throw new Error("legacy roster unavailable");
+    return legacyRoster;
+  };
+  const canonicalRosterCall = async <T>(
+    canonical: () => Promise<T>,
+    daemonMethod: string,
+    args: unknown[],
+    legacy: () => Promise<T>,
+  ): Promise<T> => {
+    try {
+      if (directBackend) {
+        return await directOrDaemon(canonical, async () => await call<T>(daemonMethod, args));
+      }
+      return await call<T>(daemonMethod, args);
+    } catch (error) {
+      if (!isKoneIdentityUnavailable(error) || !legacyRoster) throw error;
+      return await legacy();
+    }
+  };
+  // SAFETY: canonical T3 owns roster state when its additive kone identity
+  // module is present. Stock T3 reports the additive tags as unknown, and these
+  // methods then keep the shell's existing local roster as the compatibility path.
+  const rosterOverrides: KoneRosterApi = {
+    hydrate: (input) => canonicalRosterCall(
+      () => directBackend!.rosterHydrate(input),
+      "roster.hydrate",
+      [input],
+      () => requireLegacyRoster().hydrate(input),
+    ),
+    create: (input) => canonicalRosterCall(
+      () => directBackend!.rosterCreate(input),
+      "roster.create",
+      [input],
+      () => requireLegacyRoster().create(input),
+    ),
+    update: (input) => canonicalRosterCall(
+      () => directBackend!.rosterUpdate(input),
+      "roster.update",
+      [input],
+      () => requireLegacyRoster().update(input),
+    ),
+    delete: (input) => canonicalRosterCall(
+      () => directBackend!.rosterDelete(input),
+      "roster.delete",
+      [input],
+      () => requireLegacyRoster().delete(input),
+    ),
+    duplicate: (input) => canonicalRosterCall(
+      () => directBackend!.rosterDuplicate(input),
+      "roster.duplicate",
+      [input],
+      () => requireLegacyRoster().duplicate(input),
+    ),
+    team: (input) => canonicalRosterCall(
+      () => directBackend!.rosterTeam(input),
+      "roster.team",
+      [input],
+      () => requireLegacyRoster().team(input),
+    ),
+    addToTeam: (input) => canonicalRosterCall(
+      () => directBackend!.rosterAddToTeam(input),
+      "roster.addToTeam",
+      [input],
+      () => requireLegacyRoster().addToTeam(input),
+    ),
+    removeFromTeam: (input) => canonicalRosterCall(
+      () => directBackend!.rosterRemoveFromTeam(input),
+      "roster.removeFromTeam",
+      [input],
+      () => requireLegacyRoster().removeFromTeam(input),
+    ),
+    bind: (input) => canonicalRosterCall(
+      () => directBackend!.rosterBind(input),
+      "roster.bind",
+      [input],
+      () => requireLegacyRoster().bind(input),
+    ),
+    carry: (input) => canonicalRosterCall(
+      () => directBackend!.rosterCarry(input),
+      "roster.carry",
+      [input],
+      () => requireLegacyRoster().carry(input),
+    ),
+    select: (input) => canonicalRosterCall(
+      () => directBackend!.rosterSelect(input),
+      "roster.select",
+      [input],
+      () => requireLegacyRoster().select(input),
+    ),
+  };
+  const roster = rosterOverrides;
+
   // SAFETY: every method not overridden here is deliberately still served by
   // the existing bridge while the migration is feature-flagged.
   const api = {
@@ -768,7 +866,7 @@ export function createT3KoneAgentApiParts(
     quota,
     usage,
   } as KoneAgentApi;
-  return { api, overrides, historyOverrides };
+  return { api, overrides, historyOverrides, roster, rosterOverrides };
 }
 
 export function createT3KoneAgentApi(

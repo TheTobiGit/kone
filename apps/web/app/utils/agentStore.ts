@@ -499,6 +499,21 @@ let listening = false;
 
 /** Hear the store's announcements for as long as the window lives. Once per
  *  window, from hydrate, since that runs wherever the roster is first read. */
+let rosterReloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+function queueRosterReload(): void {
+  if (rosterReloadTimer) clearTimeout(rosterReloadTimer);
+  rosterReloadTimer = setTimeout(() => {
+    rosterReloadTimer = null;
+    void (async () => {
+      await reload();
+      // Team membership is project-scoped rather than part of the global
+      // snapshot, so refresh only the projects this window has already loaded.
+      await Promise.all(Object.keys(projectTeams.value).map((projectPath) => fetchProjectTeam(projectPath)));
+    })();
+  }, 500);
+}
+
 function listenForBindings(): void {
   if (listening || !import.meta.client) return;
   const events = window.koneDesktop?.agent;
@@ -506,6 +521,10 @@ function listenForBindings(): void {
   listening = true;
   events.onEvent((event) => {
     if (event.type === "thread.agent-bound") bindingHeard(event.binding);
+    // SAFETY: the canonical T3 backend emits this additive invalidation outside
+    // the legacy runtime-event union; only its type tag is read, and roster
+    // state itself is re-read rather than patched from the event payload.
+    if ((event as { type?: string }).type === "roster.updated") queueRosterReload();
   });
 }
 

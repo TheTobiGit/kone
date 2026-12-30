@@ -1,7 +1,24 @@
 import { desktopBridge } from "~/utils/desktopBridge";
 import { createT3KoneAgentApiParts, type T3BridgeClientOptions } from "~/utils/t3BridgeClient";
 import { createT3DpopSession } from "~/utils/t3DpopSession";
-import type { KoneAgentApi, KoneDesktopApi } from "~/types/desktop";
+import type { KoneAgentApi, KoneDesktopApi, KoneRosterApi } from "~/types/desktop";
+
+// Browser-dev has no Electron roster to fall back to. In the frozen desktop
+// shell no fallback is passed here deliberately: the preload dispatcher owns
+// fallback there, because these overrides are registered inside its wrappers.
+const browserRosterFallback: KoneRosterApi = {
+  hydrate: async () => ({ agents: [], bindings: [], selectedAgentId: null }),
+  create: async () => null,
+  update: async () => null,
+  delete: async () => false,
+  duplicate: async () => null,
+  team: async () => [],
+  addToTeam: async () => false,
+  removeFromTeam: async () => {},
+  bind: async () => null,
+  carry: async () => null,
+  select: async () => {},
+};
 
 // Feature-flagged backend seam: with the bridge enabled, the T3-backed agent
 // facade replaces only the agent control-plane slice and leaves fs/git/terminal
@@ -48,7 +65,17 @@ export default defineNuxtPlugin({
     if (projectAliases) clientOptions.projectAliases = projectAliases;
     // SAFETY: the dev stand-in exposes only its reach type, while a real shell
     // carries the full agent API; unmigrated methods are passed through when present.
-    const { api: agent, overrides, historyOverrides } = createT3KoneAgentApiParts(base?.agent as KoneAgentApi | undefined, clientOptions);
+    const {
+      api: agent,
+      overrides,
+      historyOverrides,
+      roster,
+      rosterOverrides,
+    } = createT3KoneAgentApiParts(
+      base?.agent as KoneAgentApi | undefined,
+      clientOptions,
+      shell?.installAgentOverride ? undefined : browserRosterFallback,
+    );
     const noop = () => () => {};
     // Browser-dev has no native shell. These surfaces are outside the first T3
     // slice, so the facade installs inert answers there rather than letting a
@@ -73,19 +100,7 @@ export default defineNuxtPlugin({
         load: async () => null,
         save: async () => null,
       },
-      roster: {
-        hydrate: async () => ({ agents: [], bindings: [], selectedAgentId: null }),
-        create: async () => null,
-        update: async () => null,
-        delete: async () => false,
-        duplicate: async () => null,
-        team: async () => [],
-        addToTeam: async () => false,
-        removeFromTeam: async () => {},
-        bind: async () => null,
-        carry: async () => null,
-        select: async () => {},
-      },
+      roster: browserRosterFallback,
       presets: {
         list: async () => [],
         create: async () => null,
@@ -121,6 +136,7 @@ export default defineNuxtPlugin({
       ...base,
       platform: shell?.platform ?? "web",
       agent,
+      roster,
     } as KoneDesktopApi;
     let replaced = false;
     try {
@@ -144,6 +160,11 @@ export default defineNuxtPlugin({
         if (!method) continue;
         // SAFETY: same dotted-path contract as the top-level agent methods.
         target.installAgentOverride(`history.${key}`, method as (...args: never[]) => void);
+      }
+      for (const [key, method] of Object.entries(rosterOverrides)) {
+        if (!method) continue;
+        // SAFETY: the roster override paths are registered under the roster root.
+        target.installAgentOverride(`roster.${key}`, method as (...args: never[]) => void);
       }
     }
   },

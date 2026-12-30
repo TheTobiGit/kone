@@ -76,6 +76,18 @@ export function isKoneUsageAttributionUnavailable(error: unknown): boolean {
   return error instanceof Error && error.message.includes(KONE_USAGE_ATTRIBUTION_UNAVAILABLE);
 }
 
+export const KONE_IDENTITY_UNAVAILABLE = "KONE_IDENTITY_UNAVAILABLE";
+
+export function isKoneIdentityUnavailable(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message.includes(KONE_IDENTITY_UNAVAILABLE) ||
+    error.message.includes("Unknown request tag: kone.identity")
+  );
+}
+
+const isUnknownIdentityRpc = (error: unknown): boolean =>
+  error instanceof Error && error.message.includes("Unknown request tag: kone.identity");
+
 /** Shared canonical-control-plane backend used by the T3-native shell and the
  * temporary compatibility daemon. It owns T3 project/thread identity directly. */
 export class T3KoneBackend {
@@ -107,6 +119,8 @@ export class T3KoneBackend {
   private readonly subscribingChildThreads = new Set<string>();
   private readonly taskListSubscriptions = new Set<string>();
   private readonly taskListSubscribing = new Set<string>();
+  private identityUnsupported = false;
+  private identitySubscription: Promise<number | string> | undefined;
   private readonly listeners = new Set<(event: Wire) => void>();
   private canonicalEventKey: string | undefined;
   private shellStarted = false;
@@ -2349,6 +2363,110 @@ export class T3KoneBackend {
 
   async turnTraces(threadId: string): Promise<Wire[]> {
     return t3TurnTraces(await this.projection(threadId), (instanceId) => this.canonicalProvider(instanceId));
+  }
+
+  private async identityCall(tag: string, payload: Wire): Promise<Wire> {
+    if (this.identityUnsupported) {
+      throw new Error(`${KONE_IDENTITY_UNAVAILABLE}: stock T3 does not implement ${tag}`);
+    }
+    try {
+      return await this.rpc.call(tag, payload);
+    } catch (error) {
+      if (isUnknownIdentityRpc(error)) {
+        this.identityUnsupported = true;
+        throw new Error(`${KONE_IDENTITY_UNAVAILABLE}: stock T3 does not implement ${tag}`);
+      }
+      throw error;
+    }
+  }
+
+  private ensureIdentitySubscription(): void {
+    if (this.identityUnsupported || this.identitySubscription) return;
+    this.identitySubscription = this.rpc.subscribe("kone.identitySubscribe", {}, (values) => {
+      for (const value of values) {
+        const event = asObject(value);
+        if (event.type !== "changed") continue;
+        this.emit({ type: "roster.updated", revision: Number(event.revision) || 0 });
+      }
+    }).catch((error) => {
+      if (isUnknownIdentityRpc(error)) this.identityUnsupported = true;
+      this.identitySubscription = undefined;
+      throw error;
+    });
+  }
+
+  private async rosterProjectId(projectPath: string, create: boolean): Promise<string | null> {
+    await this.ensureShell();
+    const canonicalPath = this.t3ProjectPath(projectPath);
+    const existing = this.projectsByRoot.get(canonicalPath);
+    if (existing) return text(existing.id) || null;
+    if (!create) return null;
+    const project = await this.ensureProject(projectPath);
+    return text(project.id) || null;
+  }
+
+  async rosterHydrate(input: Wire): Promise<Wire> {
+    const snapshot = await this.identityCall("kone.identityHydrate", {
+      presetIds: asArray(input.presetIds).map((value) => text(value)).filter(Boolean),
+    });
+    this.ensureIdentitySubscription();
+    return {
+      agents: asArray(snapshot.agents),
+      bindings: asArray(snapshot.bindings),
+      selectedAgentId: snapshot.selectedAgentId ?? null,
+    };
+  }
+
+  async rosterCreate(input: Wire): Promise<Wire | null> {
+    return await this.identityCall("kone.identityCreateAgent", input);
+  }
+
+  async rosterUpdate(input: Wire): Promise<Wire | null> {
+    return await this.identityCall("kone.identityUpdateAgent", input);
+  }
+
+  async rosterDelete(input: Wire): Promise<boolean> {
+    return await this.identityCall("kone.identityDeleteAgent", input) === true;
+  }
+
+  async rosterDuplicate(input: Wire): Promise<Wire | null> {
+    return await this.identityCall("kone.identityDuplicateAgent", input);
+  }
+
+  async rosterTeam(input: Wire): Promise<Wire[]> {
+    const projectId = await this.rosterProjectId(text(input.projectPath), false);
+    if (!projectId) return [];
+    return asArray(await this.identityCall("kone.identityProjectTeam", { projectId }));
+  }
+
+  async rosterAddToTeam(input: Wire): Promise<boolean> {
+    const projectId = await this.rosterProjectId(text(input.projectPath), true);
+    if (!projectId) return false;
+    return await this.identityCall("kone.identityAddProjectAgent", {
+      projectId,
+      agentId: text(input.agentId),
+    }) === true;
+  }
+
+  async rosterRemoveFromTeam(input: Wire): Promise<void> {
+    const projectId = await this.rosterProjectId(text(input.projectPath), false);
+    if (!projectId) return;
+    await this.identityCall("kone.identityRemoveProjectAgent", {
+      projectId,
+      agentId: text(input.agentId),
+    });
+  }
+
+  async rosterBind(input: Wire): Promise<Wire | null> {
+    return await this.identityCall("kone.identityBindThread", input);
+  }
+
+  async rosterCarry(input: Wire): Promise<Wire | null> {
+    return await this.identityCall("kone.identityCarryThread", input);
+  }
+
+  async rosterSelect(input: Wire): Promise<void> {
+    await this.identityCall("kone.identitySelectAgent", input);
   }
 
   private canonicalTaskList(value: unknown, threadId: string): Wire | null {

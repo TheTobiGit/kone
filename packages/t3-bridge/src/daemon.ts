@@ -532,6 +532,30 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.readVisualSource(text(args[0]));
       case "agent.showAttachmentInFolder":
         return await this.showAttachment(text(args[0]));
+      case "roster.hydrate":
+        return await this.rosterHydrate(asObject(args[0]));
+      case "roster.create":
+        return await this.rosterCreate(asObject(args[0]));
+      case "roster.update":
+        return await this.rosterUpdate(asObject(args[0]));
+      case "roster.delete":
+        return await this.rosterDelete(asObject(args[0]));
+      case "roster.duplicate":
+        return await this.rosterDuplicate(asObject(args[0]));
+      case "roster.team":
+        return await this.rosterTeam(asObject(args[0]));
+      case "roster.addToTeam":
+        return await this.rosterAddToTeam(asObject(args[0]));
+      case "roster.removeFromTeam":
+        await this.rosterRemoveFromTeam(asObject(args[0]));
+        return null;
+      case "roster.bind":
+        return await this.rosterBind(asObject(args[0]));
+      case "roster.carry":
+        return await this.rosterCarry(asObject(args[0]));
+      case "roster.select":
+        await this.rosterSelect(asObject(args[0]));
+        return null;
       case "agent.tasks.get":
         return await this.taskList(text(args[0]));
       case "agent.queuedTurns":
