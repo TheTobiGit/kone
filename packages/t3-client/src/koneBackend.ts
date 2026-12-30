@@ -162,6 +162,15 @@ export function isKonePresetsUnavailable(error: unknown): boolean {
   );
 }
 
+export const KONE_SKILL_SETTINGS_UNAVAILABLE = "KONE_SKILL_SETTINGS_UNAVAILABLE";
+
+export function isKoneSkillSettingsUnavailable(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message.includes(KONE_SKILL_SETTINGS_UNAVAILABLE) ||
+    error.message.includes("Unknown request tag: kone.skillSettings")
+  );
+}
+
 const isUnknownRpc = (error: unknown, tag: string): boolean =>
   error instanceof Error && error.message.includes(`Unknown request tag: ${tag}`);
 
@@ -3448,6 +3457,77 @@ export class T3KoneBackend {
 
   /** The additive kone-server task list for a canonical thread. Stock T3
    * servers do not implement this namespace; kone-server distributions do. */
+  /** kone's skill and plugin toggles roam through the additive server module.
+   *  Reads and writes throw KONE_SKILL_SETTINGS_UNAVAILABLE against stock T3 so
+   *  the shell keeps its local file-backed store. */
+  async skillsReadInternalSettings(): Promise<{ disabled: string[]; disabledPlugins: string[] }> {
+    const settings = asObject(await this.rpc.call("kone.skillSettingsGet", {}));
+    return {
+      disabled: asArray(settings.disabled).map((entry) => text(entry)).filter((entry) => entry.length > 0),
+      disabledPlugins: asArray(settings.disabledPlugins).map((entry) => text(entry)).filter((entry) => entry.length > 0),
+    };
+  }
+
+  private async skillsWriteSettings(
+    mutate: (current: { disabled: string[]; disabledPlugins: string[] }) => { disabled: string[]; disabledPlugins: string[] },
+  ): Promise<{ disabled: string[]; disabledPlugins: string[] }> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const current = asObject(await this.rpc.call("kone.skillSettingsGet", {}));
+      const revision = typeof current.revision === "number" ? current.revision : 0;
+      const next = mutate({
+        disabled: asArray(current.disabled).map((entry) => text(entry)),
+        disabledPlugins: asArray(current.disabledPlugins).map((entry) => text(entry)),
+      });
+      const result = asObject(await this.rpc.call("kone.skillSettingsSave", {
+        disabled: next.disabled,
+        disabledPlugins: next.disabledPlugins,
+        expectedRevision: revision,
+      }));
+      if (typeof result.conflict === "number") continue;
+      return next;
+    }
+    throw new Error("kone skill settings write conflicted twice");
+  }
+
+  async skillsWriteInternalSettings(patch: Wire): Promise<{ disabled: string[]; disabledPlugins: string[] }> {
+    return await this.skillsWriteSettings((current) => ({
+      disabled: Array.isArray(patch.disabled) ? patch.disabled.map((entry: unknown) => text(entry)) : current.disabled,
+      disabledPlugins: Array.isArray(patch.disabledPlugins) ? patch.disabledPlugins.map((entry: unknown) => text(entry)) : current.disabledPlugins,
+    }));
+  }
+
+  async skillsSetSkillInternalState(skill: Wire, enabled: boolean): Promise<{ disabled: string[]; disabledPlugins: string[] }> {
+    const pathKey = text(skill.path).trim();
+    const nameKey = text(skill.name).trim().toLowerCase();
+    return await this.skillsWriteSettings((current) => {
+      const next = new Set(current.disabled);
+      if (enabled) {
+        for (const entry of Array.from(next)) {
+          const lower = entry.toLowerCase();
+          if ((pathKey && lower === pathKey.toLowerCase()) || (nameKey && lower === nameKey)) next.delete(entry);
+        }
+      } else {
+        next.add(pathKey || nameKey);
+      }
+      return { disabled: Array.from(next).filter((entry) => entry.length > 0), disabledPlugins: current.disabledPlugins };
+    });
+  }
+
+  async skillsSetPluginInternalState(pluginIdOrDir: string, enabled: boolean): Promise<{ disabled: string[]; disabledPlugins: string[] }> {
+    const key = pluginIdOrDir.trim();
+    return await this.skillsWriteSettings((current) => {
+      const next = new Set(current.disabledPlugins);
+      if (enabled) {
+        for (const entry of Array.from(next)) {
+          if (entry.toLowerCase() === key.toLowerCase()) next.delete(entry);
+        }
+      } else {
+        next.add(key);
+      }
+      return { disabled: current.disabled, disabledPlugins: Array.from(next).filter((entry) => entry.length > 0) };
+    });
+  }
+
   async taskList(threadId: string): Promise<Wire | null> {
     await this.ensureTaskListSubscription(threadId);
     return this.canonicalTaskList(await this.rpc.call("kone.tasksGet", { threadId }), threadId);

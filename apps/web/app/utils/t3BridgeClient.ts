@@ -33,6 +33,7 @@ import {
   isKoneIdentityUnavailable,
   isKoneInboxUnavailable,
   isKonePresetsUnavailable,
+  isKoneSkillSettingsUnavailable,
   isKoneScratchpadsUnavailable,
   isKoneStudioUnavailable,
   isKoneUsageAttributionUnavailable,
@@ -795,10 +796,62 @@ export function createT3KoneAgentApiParts(
     ...fallback?.history,
     ...historyOverrides,
   } as KoneAgentHistoryApi;
-  // SAFETY: the fallback owns the unmigrated skill-management methods; this
-  // object replaces only listInvokable with the canonical server catalog.
+  const legacySkills = fallback?.skills;
+  /** Roaming skill toggles go to the additive server module; stock T3 reports
+   *  the namespace as unknown, and the shell keeps its local file-backed store
+   *  in that case — the same fallback seam presets use. */
+  const canonicalSkillSettingsCall = async <T>(
+    canonical: () => Promise<{ disabled: string[]; disabledPlugins: string[] }>,
+    daemonMethod: string,
+    args: unknown[],
+    legacy: (() => Promise<T>) | undefined,
+  ): Promise<T> => {
+    try {
+      const settings = directBackend
+        ? await directOrDaemon(canonical, async () => await call<{ disabled: string[]; disabledPlugins: string[] }>(daemonMethod, args))
+        : await call<{ disabled: string[]; disabledPlugins: string[] }>(daemonMethod, args);
+      // SAFETY: T is the internal-settings shape callers declare; the canonical
+      // and daemon payloads both carry exactly disabled/disabledPlugins, and the
+      // caller's own type governs how the result is consumed.
+      return settings as T;
+    } catch (error) {
+      if (!isKoneSkillSettingsUnavailable(error) || !legacy) throw error;
+      return await legacy();
+    }
+  };
+  const skillSettingsOverrides = {
+    readInternalSettings: () => canonicalSkillSettingsCall(
+      () => directBackend!.skillsReadInternalSettings(),
+      "agent.skills.internalRead",
+      [],
+      legacySkills?.readInternalSettings?.bind(legacySkills),
+    ),
+    writeInternalSettings: (patch: { disabled?: string[]; disabledPlugins?: string[] }) => canonicalSkillSettingsCall(
+      () => directBackend!.skillsWriteInternalSettings(patch),
+      "agent.skills.internalWrite",
+      [patch],
+      legacySkills?.writeInternalSettings ? () => legacySkills.writeInternalSettings!(patch) : undefined,
+    ),
+    setSkillInternalState: (skill: { path?: string; name: string }, enabled: boolean) => canonicalSkillSettingsCall(
+      () => directBackend!.skillsSetSkillInternalState(skill, enabled),
+      "agent.skills.setSkill",
+      [skill, enabled],
+      legacySkills?.setSkillInternalState ? () => legacySkills.setSkillInternalState!(skill, enabled) : undefined,
+    ),
+    setPluginInternalState: (pluginIdOrDir: string, enabled: boolean) => canonicalSkillSettingsCall(
+      () => directBackend!.skillsSetPluginInternalState(pluginIdOrDir, enabled),
+      "agent.skills.setPlugin",
+      [pluginIdOrDir, enabled],
+      legacySkills?.setPluginInternalState ? () => legacySkills.setPluginInternalState!(pluginIdOrDir, enabled) : undefined,
+    ),
+  };
+  // SAFETY: the fallback owns the unmigrated skill-management methods (state,
+  // frontmatter, removal — filesystem operations on the workspace). This object
+  // replaces listInvokable with the canonical server catalog and the internal
+  // toggle persistence with the additive roaming module.
   const skills = {
     ...fallback?.skills,
+    ...skillSettingsOverrides,
     listInvokable: directBackend
       ? (provider: ProviderKind, cwd: string | null) => directOrDaemon(
           () => directBackend.listInvokableSkills(provider, cwd),

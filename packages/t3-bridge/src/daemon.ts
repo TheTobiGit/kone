@@ -590,6 +590,14 @@ class KoneT3Backend extends T3KoneBackend {
       case "scratchpad.delete":
         await this.scratchpadDelete(asObject(args[0]));
         return null;
+      case "agent.skills.internalRead":
+        return await this.skillsReadInternalSettings();
+      case "agent.skills.internalWrite":
+        return await this.skillsWriteInternalSettings(asObject(args[0]));
+      case "agent.skills.setSkill":
+        return await this.skillsSetSkillInternalState(asObject(args[0]), args[1] === true);
+      case "agent.skills.setPlugin":
+        return await this.skillsSetPluginInternalState(text(args[0]), args[1] === true);
       case "studio.load":
         return await this.studioLoad();
       case "studio.save":
