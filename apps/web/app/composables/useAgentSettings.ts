@@ -366,6 +366,42 @@ export function useAgentSettings(projectPath: () => string | string[] | null) {
     return p;
   }
 
+  /** The scan annotates internalEnabled from whatever internal-settings source the
+   *  scanning backend read. In canonical mode the server owns those lists while the
+   *  scan still reads the local file, so rows would render stale until first toggle.
+   *  Re-derive the badge from the bridge's own read — which is server-backed when the
+   *  server offers the settings RPCs and the same local file otherwise, making this a
+   *  no-op in legacy mode. Null means the bridge cannot say: keep the scan's annotation. */
+  async function reannotateInternalGates(scan: AgentInventory): Promise<void> {
+    let settings;
+    try {
+      settings = await bridge()?.skills?.readInternalSettings?.();
+    } catch {
+      settings = null;
+    }
+    if (!settings) return;
+    const disabled = new Set(settings.disabled.map((entry) => entry.toLowerCase()));
+    const disabledPlugins = new Set(settings.disabledPlugins.map((entry) => entry.toLowerCase()));
+    const annotateSkill = (skill: { path?: string; name: string; internalEnabled?: boolean }) => {
+      const pathKey = skill.path?.trim().toLowerCase();
+      const nameKey = skill.name.trim().toLowerCase();
+      skill.internalEnabled = !(
+        (pathKey !== undefined && pathKey !== "" && disabled.has(pathKey)) ||
+        (nameKey !== "" && disabled.has(nameKey))
+      );
+    };
+    for (const skill of scan.skills ?? []) {
+      annotateSkill(skill);
+    }
+    for (const plugin of scan.plugins ?? []) {
+      const key = plugin.name?.trim().toLowerCase() ?? "";
+      plugin.internalEnabled = !(key !== "" && disabledPlugins.has(key));
+      for (const nested of plugin.skills ?? []) {
+        annotateSkill(nested);
+      }
+    }
+  }
+
   async function loadInventory(): Promise<void> {
     const api = bridge()?.inventory;
     if (!api?.scan) {
@@ -381,6 +417,7 @@ export function useAgentSettings(projectPath: () => string | string[] | null) {
     inventoryLoading.value = true;
     try {
       const fresh = await api.scan(projectPath());
+      if (fresh) await reannotateInternalGates(fresh);
       if (inventoryKey() === key) inventory.value = fresh;
       if (fresh) inventoryCache.set(key, fresh);
     } catch (err) {
