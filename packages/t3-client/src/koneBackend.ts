@@ -70,6 +70,12 @@ function base64Bytes(value: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
+export const KONE_USAGE_ATTRIBUTION_UNAVAILABLE = "KONE_USAGE_ATTRIBUTION_UNAVAILABLE";
+
+export function isKoneUsageAttributionUnavailable(error: unknown): boolean {
+  return error instanceof Error && error.message.includes(KONE_USAGE_ATTRIBUTION_UNAVAILABLE);
+}
+
 /** Shared canonical-control-plane backend used by the T3-native shell and the
  * temporary compatibility daemon. It owns T3 project/thread identity directly. */
 export class T3KoneBackend {
@@ -1697,24 +1703,31 @@ export class T3KoneBackend {
     return date.toISOString().slice(0, 10);
   }
 
-  /** Canonical global usage report. Project attribution is deliberately not
-   * inferred here: bucket transcript paths do not encode canonical T3 project
-   * identity, so project-scoped accounting belongs in the server extension. */
-  async usageReport(input: Wire): Promise<Wire> {
-    const range = text(input?.range, "7d");
-    const { sinceDay, untilDay } = this.usageRangeDays(range);
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    const summary = await this.rpc.call("server.getUsageSummary", {
-      sinceDay,
-      untilDay,
-      timeZone,
-      resolution: "day",
-      awaitRefresh: input?.forceRefresh === true,
-      provisional: input?.forceRefresh !== true,
-      maxStaleMs: input?.forceRefresh === true ? 0 : 60_000,
-    });
+  private usageProjectKey(projectId: string): string {
+    const canonicalPath = this.projectPathFor(projectId);
+    return canonicalPath ? this.koneProjectPath(canonicalPath) : projectId;
+  }
+
+  private usageProjectLabel(projectPath: string): string {
+    return projectPath.split(/[\\/]/).filter(Boolean).pop() ?? projectPath;
+  }
+
+  /** Fold either canonical global usage buckets or the additive kone project/thread
+   * attribution rows into kone's existing usage-report contract. Rows with kone
+   * thread/project identity additionally populate project slices and count
+   * canonical threads directly. */
+  private buildUsageReport(input: {
+    range: string;
+    sinceDay: string;
+    untilDay: string;
+    projectPath: string | null;
+    providers: unknown;
+    buckets: Wire[];
+    attributed: boolean;
+  }): Wire {
+    const { range, sinceDay, untilDay } = input;
     const offered = new Set(
-      asArray(input?.providers).map((provider) => text(provider)).filter(Boolean),
+      asArray(input.providers).map((provider) => text(provider)).filter(Boolean),
     );
     const includeProvider = (provider: string): boolean => offered.size === 0 || offered.has(provider);
     const zeroTotals = () => ({
@@ -1728,7 +1741,7 @@ export class T3KoneBackend {
       threads: 0,
       costUsd: 0,
     });
-    const filteredBuckets = asArray(summary.buckets).filter((bucket) =>
+    const filteredBuckets = input.buckets.filter((bucket) =>
       includeProvider(this.usageProviderName(text(bucket.provider))),
     );
     const firstBucketDay = filteredBuckets.map((bucket) => text(bucket.day)).filter(Boolean).sort()[0];
@@ -1751,13 +1764,21 @@ export class T3KoneBackend {
     }
     const modelRows = new Map<string, Wire>();
     const providerRows = new Map<string, Wire>();
+    const projectRows = new Map<string, Wire>();
     const sessionPaths = new Set<string>();
+    const threadIds = new Set<string>();
     let anonymousSessions = 0;
-    const addSlice = (map: Map<string, Wire>, key: string, label: string, provider: string, values: Wire) => {
+    const addSlice = (
+      map: Map<string, Wire>,
+      key: string,
+      label: string,
+      provider: string | undefined,
+      values: Wire,
+    ) => {
       const row = map.get(key) ?? {
         key,
         label,
-        provider,
+        ...(provider === undefined ? {} : { provider }),
         tokens: 0,
         outputTokens: 0,
         cacheReadTokens: 0,
@@ -1791,7 +1812,7 @@ export class T3KoneBackend {
         cacheReadTokens: Number(tokenTotals.cachedInputTokens) || 0,
         cacheCreationTokens: Number(tokenTotals.cacheCreationTokens) || 0,
         reasoningTokens: Number(tokenTotals.reasoningTokens) || 0,
-        prompts: Number(bucket.records) || 0,
+        prompts: (Number(bucket.records) || 0) + (Number(bucket.unavailableRecords) || 0),
         costUsd: Number(bucket.costUsd) || 0,
         unpricedRecords: Number(bucket.unpricedRecords) || 0,
       };
@@ -1803,6 +1824,8 @@ export class T3KoneBackend {
       totals.reasoningTokens += values.reasoningTokens;
       totals.prompts += values.prompts;
       totals.costUsd += values.costUsd;
+      const threadId = text(bucket.threadId);
+      if (threadId) threadIds.add(threadId);
       const sourcePath = text(bucket.sourcePath);
       if (sourcePath) sessionPaths.add(`${provider}:${sourcePath}`);
       else anonymousSessions += Number(bucket.sessions) || 0;
@@ -1841,21 +1864,94 @@ export class T3KoneBackend {
       const model = text(bucket.model, "unknown");
       addSlice(modelRows, `${provider}:${model}`, model, provider, values);
       addSlice(providerRows, provider, provider, provider, values);
+      const projectId = text(bucket.projectId);
+      if (projectId) {
+        const projectPath = this.usageProjectKey(projectId);
+        addSlice(projectRows, projectPath, this.usageProjectLabel(projectPath), undefined, values);
+      }
     }
-    totals.threads = sessionPaths.size + anonymousSessions;
+    totals.threads = input.attributed ? threadIds.size : sessionPaths.size + anonymousSessions;
     const byTokens = (left: Wire, right: Wire) => right.tokens - left.tokens;
     for (const day of days.values()) day.byProvider.sort((left: Wire, right: Wire) => right.tokens - left.tokens);
     return {
       generatedAt: Date.now(),
       range,
-      scope: "global",
-      projectPath: null,
+      scope: input.projectPath ? "project" : "global",
+      projectPath: input.projectPath,
       totals,
       days: [...days.values()],
       models: [...modelRows.values()].sort(byTokens),
       providers: [...providerRows.values()].sort(byTokens),
-      projects: [],
+      projects: [...projectRows.values()].sort(byTokens),
     };
+  }
+
+  /** Canonical usage report, preferring the additive kone server extension when
+   * the connected server provides it. Stock canonical T3 has no project/thread
+   * attribution; the caller falls back to kone's legacy project accounting when
+   * this method raises KONE_USAGE_ATTRIBUTION_UNAVAILABLE for a project scope. */
+  async usageReport(input: Wire): Promise<Wire> {
+    const range = text(input?.range, "7d");
+    const { sinceDay, untilDay } = this.usageRangeDays(range);
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const projectPath = text(input?.projectPath).trim() || null;
+    let projectId: string | undefined;
+    if (projectPath) {
+      try {
+        await this.ensureShell();
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`${KONE_USAGE_ATTRIBUTION_UNAVAILABLE}: canonical project lookup failed: ${detail}`);
+      }
+      const canonicalProjectPath = this.t3ProjectPath(projectPath);
+      const project = this.projectsByRoot.get(canonicalProjectPath);
+      if (!project) {
+        throw new Error(`${KONE_USAGE_ATTRIBUTION_UNAVAILABLE}: no canonical T3 project exists for ${projectPath}`);
+      }
+      projectId = text(project.id);
+    }
+
+    try {
+      const summary = await this.rpc.call("kone.usageSummary", {
+        sinceDay,
+        untilDay,
+        timeZone,
+        ...(projectId ? { projectId } : {}),
+      });
+      return this.buildUsageReport({
+        range,
+        sinceDay,
+        untilDay,
+        projectPath,
+        providers: input?.providers,
+        buckets: asArray(summary.buckets),
+        attributed: true,
+      });
+    } catch (error) {
+      if (projectPath) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`${KONE_USAGE_ATTRIBUTION_UNAVAILABLE}: canonical usage attribution failed: ${detail}`);
+      }
+    }
+
+    const summary = await this.rpc.call("server.getUsageSummary", {
+      sinceDay,
+      untilDay,
+      timeZone,
+      resolution: "day",
+      awaitRefresh: input?.forceRefresh === true,
+      provisional: input?.forceRefresh !== true,
+      maxStaleMs: input?.forceRefresh === true ? 0 : 60_000,
+    });
+    return this.buildUsageReport({
+      range,
+      sinceDay,
+      untilDay,
+      projectPath: null,
+      providers: input?.providers,
+      buckets: asArray(summary.buckets),
+      attributed: false,
+    });
   }
 
   async dispatchSimple(type: string, payload: Wire): Promise<Wire> {

@@ -21,7 +21,7 @@ import type {
   UserInputAnswerAttachments,
 } from "~/types/desktop";
 import { createT3DirectRpcClient, type T3DirectTicketMint } from "~/utils/t3DirectRpcClient";
-import { T3KoneBackend } from "@kone/t3-client/koneBackend";
+import { T3KoneBackend, isKoneUsageAttributionUnavailable } from "@kone/t3-client/koneBackend";
 
 export type T3BridgeClientOptions = {
   url: string;
@@ -736,22 +736,25 @@ export function createT3KoneAgentApiParts(
   } as KoneAgentQuotaApi;
 
   const fallbackUsageReport = fallback?.usage?.report?.bind(fallback.usage);
-  // SAFETY: the fallback owns project-scoped accounting until the server-side
-  // kone usage module exists; canonical T3 owns the global report overridden here.
+  // SAFETY: canonical T3 owns usage when its additive kone attribution module is
+  // present. Stock T3 cannot answer project-scoped usage, so that one case keeps
+  // kone's legacy local accounting as the explicit compatibility fallback.
   const usage = {
     ...fallback?.usage,
     report: async (input: UsageReportInput) => {
-      if (input.projectPath) {
+      try {
+        if (directBackend) {
+          return await directOrDaemon(
+            () => directBackend.usageReport(input),
+            () => call("agent.usage.report", [input]),
+          );
+        }
+        return await call("agent.usage.report", [input]);
+      } catch (error) {
+        if (!isKoneUsageAttributionUnavailable(error)) throw error;
         if (fallbackUsageReport) return await fallbackUsageReport(input);
         return emptyUsageReport(input);
       }
-      if (directBackend) {
-        return await directOrDaemon(
-          () => directBackend.usageReport(input),
-          () => call("agent.usage.report", [input]),
-        );
-      }
-      return await call("agent.usage.report", [input]);
     },
   } as KoneAgentUsageApi;
 
