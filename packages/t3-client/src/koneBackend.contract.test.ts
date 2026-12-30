@@ -41,7 +41,9 @@ function backendWithContract(): T3KoneBackend {
       }
       if (tag === "orchestration.getThreadFamily") return { threads: [parent, child] };
       if (tag === "kone.contractsGet") {
-        return payload.threadIds.includes(child.id) ? [{ threadId: child.id, ...terms }] : [];
+        return payload.threadIds.includes(child.id)
+          ? [{ threadId: child.id, ...terms, closedAt: 20, closedReason: "delivered" }]
+          : [];
       }
       throw new Error(`unexpected ${tag}`);
     },
@@ -59,6 +61,7 @@ test("attaches server-owned contract terms to thread and spawned-child surfaces"
   const backend = backendWithContract();
   const page = await backend.threadPage(child.id);
   expect(page?.meta.contract).toEqual(terms);
+  expect(page?.meta.contractClosed).toEqual({ at: 20, reason: "delivered" });
 
   const children = await backend.spawnChildren(parent.id);
   expect(children[0]?.handOff).toBe("contract");
@@ -66,7 +69,10 @@ test("attaches server-owned contract terms to thread and spawned-child surfaces"
 
   const paged = await backend.spawnChildrenPage(parent.id);
   expect(paged.items[0]?.contract).toEqual(terms);
+  expect(paged.items[0]?.contractClosed).toEqual({ at: 20, reason: "delivered" });
 
   const history = await backend.historyList("/repo");
-  expect(history.find((row) => row.threadId === child.id)?.contract).toEqual(terms);
+  const historyRow = history.find((row) => row.threadId === child.id);
+  expect(historyRow?.contract).toEqual(terms);
+  expect(historyRow?.contractClosed).toEqual({ at: 20, reason: "delivered" });
 });

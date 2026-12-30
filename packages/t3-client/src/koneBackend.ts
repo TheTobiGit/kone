@@ -63,7 +63,7 @@ const asArray = (value: unknown): Wire[] => (Array.isArray(value) ? value : []);
 const asObject = (value: unknown): Wire => (typeof value === "object" && value !== null ? value : {});
 const uuid = (): string => crypto.randomUUID();
 
-const contractTermsFromRecord = (value: unknown): Wire | undefined => {
+const contractRecordFromRecord = (value: unknown): Wire | undefined => {
   const row = asObject(value);
   const terms = {
     name: text(row.name),
@@ -81,7 +81,18 @@ const contractTermsFromRecord = (value: unknown): Wire | undefined => {
     || !terms.deliverable.trim() || terms.deliverable.length > 4000
     || !terms.doneCriteria.trim() || terms.doneCriteria.length > 4000
   ) return undefined;
-  return terms;
+  const closedReason = text(row.closedReason);
+  const closedAt = typeof row.closedAt === "number" && Number.isFinite(row.closedAt) ? row.closedAt : null;
+  const closed = closedAt !== null && (closedReason === "delivered" || closedReason === "withdrawn")
+    ? { at: closedAt, reason: closedReason }
+    : null;
+  return { terms, closed };
+};
+
+const applyContractRecord = (row: Wire, record: Wire | null | undefined): void => {
+  if (!record) return;
+  row.contract = record.terms;
+  if (record.closed) row.contractClosed = record.closed;
 };
 
 function base64Bytes(value: string): Uint8Array<ArrayBuffer> {
@@ -144,7 +155,7 @@ export class T3KoneBackend {
   private readonly taskListSubscribing = new Set<string>();
   private identityUnsupported = false;
   private contractsUnsupported = false;
-  private readonly contractTermsCache = new Map<string, Wire | null>();
+  private readonly contractRecordCache = new Map<string, Wire | null>();
   private identitySubscription: Promise<number | string> | undefined;
   private readonly listeners = new Set<(event: Wire) => void>();
   private canonicalEventKey: string | undefined;
@@ -2031,20 +2042,22 @@ export class T3KoneBackend {
     }
   }
 
-  /** Contract terms are additive kone-server metadata. They are immutable once
-   * accepted, so positive and negative answers are safe to cache for this
-   * backend instance; a stock T3 server simply has no contract rows. */
-  private async contractTermsByThread(threadIds: readonly string[]): Promise<Map<string, Wire>> {
+  /** Contract terms are additive kone-server metadata. The terms are immutable,
+   * but closure changes with delivery, withdrawal, and reopening, so the cache
+   * lives only until the next identity revision; a stock T3 server simply has
+   * no contract rows. */
+  private async contractRecordsByThread(threadIds: readonly string[]): Promise<Map<string, Wire>> {
     const result = new Map<string, Wire>();
     const wanted = [...new Set(threadIds.filter((threadId) => threadId.length > 0))];
     const missing: string[] = [];
+    this.ensureIdentitySubscription();
     for (const threadId of wanted) {
-      if (!this.contractTermsCache.has(threadId)) {
+      if (!this.contractRecordCache.has(threadId)) {
         missing.push(threadId);
         continue;
       }
-      const terms = this.contractTermsCache.get(threadId);
-      if (terms) result.set(threadId, terms);
+      const record = this.contractRecordCache.get(threadId);
+      if (record) result.set(threadId, record);
     }
     if (missing.length === 0 || this.contractsUnsupported) return result;
     for (let offset = 0; offset < missing.length; offset += 128) {
@@ -2056,12 +2069,12 @@ export class T3KoneBackend {
           const threadId = text(row.threadId);
           if (!chunk.includes(threadId)) continue;
           returned.add(threadId);
-          const terms = contractTermsFromRecord(row) ?? null;
-          this.contractTermsCache.set(threadId, terms);
-          if (terms) result.set(threadId, terms);
+          const record = contractRecordFromRecord(row) ?? null;
+          this.contractRecordCache.set(threadId, record);
+          if (record) result.set(threadId, record);
         }
         for (const threadId of chunk) {
-          if (!returned.has(threadId)) this.contractTermsCache.set(threadId, null);
+          if (!returned.has(threadId)) this.contractRecordCache.set(threadId, null);
         }
       } catch (error) {
         // Contract labels are additive; a transient extension failure must not
@@ -2076,21 +2089,19 @@ export class T3KoneBackend {
   }
 
   private async enrichSpawnedRowsWithContracts(rows: Wire[]): Promise<void> {
-    const contracts = await this.contractTermsByThread(rows.map((row) => text(row.threadId)));
+    const contracts = await this.contractRecordsByThread(rows.map((row) => text(row.threadId)));
     for (const row of rows) {
-      const terms = contracts.get(text(row.threadId));
-      if (!terms) continue;
+      const record = contracts.get(text(row.threadId));
+      if (!record) continue;
       row.handOff = "contract";
-      row.agentName = terms.name;
+      row.agentName = record.terms.name;
+      applyContractRecord(row, record);
     }
   }
 
   private async attachContractMetadata(rows: Wire[]): Promise<void> {
-    const contracts = await this.contractTermsByThread(rows.map((row) => text(row.threadId)));
-    for (const row of rows) {
-      const terms = contracts.get(text(row.threadId));
-      if (terms) row.contract = terms;
-    }
+    const contracts = await this.contractRecordsByThread(rows.map((row) => text(row.threadId)));
+    for (const row of rows) applyContractRecord(row, contracts.get(text(row.threadId)));
   }
 
   private threadMeta(threadId: string): Wire {
@@ -2142,7 +2153,7 @@ export class T3KoneBackend {
     const editForkSource = this.editForkSources.get(text(thread.id));
     const sideChat = lineage.sideChat === true && text(lineage.parentThreadId);
     const continuation = !sideChat && (editForkSource || (text(lineage.relationshipToParent) === "fork" && text(lineage.parentThreadId)));
-    const contract = this.contractTermsCache.get(text(thread.id));
+    const contractRecord = this.contractRecordCache.get(text(thread.id));
     return {
       threadId: text(thread.id),
       projectPath: this.koneProjectPath(projectPath),
@@ -2161,7 +2172,8 @@ export class T3KoneBackend {
       ...(lastVisitedAt !== null ? { lastVisitedAt } : {}),
       doneAt: settledAt,
       ...(text(thread.title) ? { title: text(thread.title) } : {}),
-      ...(contract ? { contract } : {}),
+      ...(contractRecord ? { contract: contractRecord.terms } : {}),
+      ...(contractRecord?.closed ? { contractClosed: contractRecord.closed } : {}),
       ...(text(latest.text) ? { snippet: text(latest.text).slice(0, 240) } : {}),
       ...(sideChat ? {
         sourceThreadId: text(lineage.parentThreadId),
@@ -2482,6 +2494,7 @@ export class T3KoneBackend {
       for (const value of values) {
         const event = asObject(value);
         if (event.type !== "changed") continue;
+        this.contractRecordCache.clear();
         this.emit({ type: "roster.updated", revision: Number(event.revision) || 0 });
       }
     });
