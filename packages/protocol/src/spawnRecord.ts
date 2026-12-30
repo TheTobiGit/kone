@@ -37,10 +37,16 @@ export const LEGACY_SPAWN_TOOL_NAMES = [
 
 const SPAWN_TOOL_NAME_SET: ReadonlySet<string> = new Set([...SPAWN_TOOL_NAMES, ...LEGACY_SPAWN_TOOL_NAMES]);
 
+/** The namespaces canonical T3 threads record their in-thread MCP tools under:
+ *  providers mangle the server name differently, but both spellings prefix the
+ *  same bare tool name. */
+const MCP_NAMESPACE_PATTERN = /^mcp__t3[-_]code__/;
+
 /** Whether a tool call by this name left a spawn record behind — under its
- *  current name or one it used to have. */
+ *  current name, one it used to have, or the MCP namespace a canonical T3
+ *  thread records it under. */
 export function isSpawnToolName(name: string): boolean {
-  return SPAWN_TOOL_NAME_SET.has(name);
+  return SPAWN_TOOL_NAME_SET.has(name) || SPAWN_TOOL_NAME_SET.has(name.replace(MCP_NAMESPACE_PATTERN, ""));
 }
 
 /** The longest reason a dispatch accepts. The tool input refuses anything
@@ -100,6 +106,56 @@ export function formatSpawnResult(result: SpawnResult): string {
   return JSON.stringify(result);
 }
 
+// Canonical T3-server results for the same tools are the structured objects
+// the additive koneAgents contracts return — not the legacy envelope. Their
+// keys differ only in spelling: the child is `childThreadId`, the provider is
+// `providerInstanceId`, and the preset or teammate name carries a suffix. A
+// batch nests them under `items[].result`, one per item that opened.
+const CanonicalSpawnResultSchema = z.object({
+  childThreadId: z.string().min(1),
+  title: z.string().min(1),
+  providerInstanceId: z.string().min(1),
+  why: z.string().min(1).nullable(),
+  model: z.string().min(1).nullable().optional(),
+  presetName: z.string().min(1).nullable().optional(),
+  agentName: z.string().min(1).optional(),
+  agentId: z.string().min(1).optional(),
+  contractor: z.string().min(1).optional(),
+  contractorRole: z.string().min(1).optional(),
+});
+
+function canonicalRecord(result: z.infer<typeof CanonicalSpawnResultSchema>): SpawnRecord {
+  const record: SpawnRecord = {
+    threadId: result.childThreadId,
+    title: result.title,
+    provider: result.providerInstanceId,
+    why: result.why,
+  };
+  if (result.model) record.model = result.model;
+  if (result.presetName) record.preset = result.presetName;
+  if (result.agentName) record.agent = result.agentName;
+  if (result.agentId) record.agentId = result.agentId;
+  if (result.contractor) record.contractor = result.contractor;
+  if (result.contractorRole) record.contractorRole = result.contractorRole;
+  return record;
+}
+
+const CanonicalSpawnsSchema = z.union([
+  CanonicalSpawnResultSchema.transform((result) => [canonicalRecord(result)]),
+  z
+    .object({
+      items: z.array(
+        z.object({
+          ok: z.boolean(),
+          result: CanonicalSpawnResultSchema.nullable(),
+        }),
+      ),
+    })
+    .transform((batch) =>
+      batch.items.flatMap((item) => (item.ok && item.result !== null ? [canonicalRecord(item.result)] : [])),
+    ),
+]);
+
 // Read keyed on `spawns`. A bare record is the single-spawn text an earlier
 // build wrote before every result was an envelope — still stored in threads
 // from then, so it still reads as one spawn.
@@ -112,14 +168,43 @@ const StoredSpawnsSchema = z.union([
  *  records none: a refusal, a sentence written before results carried data, or
  *  an in-progress input dump. Reads data only: the sentence inside is never
  *  interpreted. */
+// Non-text blocks parse to empty objects here, so only text blocks contribute
+// to the joined payload.
+const McpContentEnvelopeSchema = z.object({
+  content: z.array(z.object({ text: z.string().optional() })),
+});
+
 export function parseSpawnRecords(text: string | null | undefined): SpawnRecord[] {
   if (!text) return [];
-  let value: unknown;
+  // The stored shape is the raw result object, or the MCP content envelope a
+  // provider namespaces its tool results into — text blocks whose joined text
+  // is the real payload. Both are candidates here; every one is unvalidated
+  // until the zod schemas below accept it.
+  const candidates: unknown[] = [];
   try {
-    value = JSON.parse(text);
+    // SAFETY: JSON.parse yields whatever the text held; the zod schemas below
+    // are the only gate before a value is trusted.
+    candidates.push(JSON.parse(text) as unknown);
   } catch {
     return [];
   }
-  const parsed = StoredSpawnsSchema.safeParse(value);
-  return parsed.success ? parsed.data : [];
+  const envelope = McpContentEnvelopeSchema.safeParse(candidates[0]);
+  if (envelope.success) {
+    const joined = envelope.data.content.map((block) => block.text ?? "").join("");
+    if (joined) {
+      try {
+        // SAFETY: same boundary as the outer parse — the schemas below gate it.
+        candidates.push(JSON.parse(joined) as unknown);
+      } catch {
+        // The envelope's text was not JSON; only the outer candidate remains.
+      }
+    }
+  }
+  for (const candidate of candidates) {
+    const parsed = StoredSpawnsSchema.safeParse(candidate);
+    if (parsed.success) return parsed.data;
+    const canonical = CanonicalSpawnsSchema.safeParse(candidate);
+    if (canonical.success) return canonical.data;
+  }
+  return [];
 }

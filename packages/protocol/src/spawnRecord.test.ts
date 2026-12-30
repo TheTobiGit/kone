@@ -22,6 +22,81 @@ describe("spawn results", () => {
   });
 });
 
+describe("canonical server results", () => {
+  const canonicalWorker = {
+    childThreadId: "thread:child-1",
+    title: "Map indexer gaps",
+    providerInstanceId: "codex",
+    why: "the scan is slow",
+    model: "gpt-test",
+    presetName: "Scout",
+  };
+
+  it("reads a single canonical worker result as one spawn", () => {
+    expect(parseSpawnRecords(JSON.stringify(canonicalWorker))).toEqual([
+      {
+        threadId: "thread:child-1",
+        title: "Map indexer gaps",
+        provider: "codex",
+        why: "the scan is slow",
+        model: "gpt-test",
+        preset: "Scout",
+      },
+    ]);
+  });
+
+  it("reads canonical delegation and contract names", () => {
+    const delegation = { ...canonicalWorker, presetName: null, agentName: "Ada", agentId: "agent-ada" };
+    const contract = { ...canonicalWorker, presetName: null, contractor: "Theo", contractorRole: "Reviewer" };
+    expect(parseSpawnRecords(JSON.stringify(delegation))[0]?.agent).toBe("Ada");
+    expect(parseSpawnRecords(JSON.stringify(delegation))[0]?.agentId).toBe("agent-ada");
+    expect(parseSpawnRecords(JSON.stringify(contract))[0]?.contractor).toBe("Theo");
+    expect(parseSpawnRecords(JSON.stringify(contract))[0]?.contractorRole).toBe("Reviewer");
+  });
+
+  it("reads each opened item of a canonical batch and skips refusals", () => {
+    const batch = {
+      items: [
+        { index: 0, ok: true, result: canonicalWorker, error: null },
+        { index: 1, ok: false, result: null, error: { code: "invalid_request", message: "No preset." } },
+        { index: 2, ok: true, result: { ...canonicalWorker, childThreadId: "thread:child-2", title: "Second" }, error: null },
+      ],
+    };
+    const records = parseSpawnRecords(JSON.stringify(batch));
+    expect(records.map((row) => row.threadId)).toEqual(["thread:child-1", "thread:child-2"]);
+  });
+
+  it("records nothing for a canonical result missing its working title", () => {
+    const { title: _title, ...untitled } = canonicalWorker;
+    expect(parseSpawnRecords(JSON.stringify(untitled))).toEqual([]);
+  });
+});
+
+describe("canonical transport details", () => {
+  const canonicalWorker = {
+    childThreadId: "thread:child-1",
+    title: "Map indexer gaps",
+    providerInstanceId: "codex",
+    why: null,
+  };
+
+  it("names spawn tools under the canonical MCP namespaces", () => {
+    expect(isSpawnToolName("mcp__t3-code__worker_start")).toBe(true);
+    expect(isSpawnToolName("mcp__t3_code__worker_start")).toBe(true);
+    expect(isSpawnToolName("mcp__t3-code__agent_delegate")).toBe(true);
+    expect(isSpawnToolName("mcp__t3-code__agent_followup")).toBe(false);
+  });
+
+  it("unwraps the MCP content envelope a provider stores around the result", () => {
+    const enveloped = JSON.stringify({
+      content: [{ type: "text", text: JSON.stringify(canonicalWorker) }],
+    });
+    expect(parseSpawnRecords(enveloped)).toEqual([
+      { threadId: "thread:child-1", title: "Map indexer gaps", provider: "codex", why: null },
+    ]);
+  });
+});
+
 describe("spawnWhy", () => {
   it("keeps the clause after because, without the model's own because or full stop", () => {
     expect(spawnWhy("  Because the suite is slow. ")).toBe("the suite is slow");
