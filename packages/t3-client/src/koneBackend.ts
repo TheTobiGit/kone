@@ -880,6 +880,60 @@ export class T3KoneBackend {
     }
   }
 
+  async getProjectScript(projectPath: string, kind: "setup" | "settle"): Promise<string | null> {
+    const project = await this.canonicalProjectForPath(projectPath, false);
+    const script = asArray(project?.scripts).find((candidate) =>
+      kind === "setup" ? candidate.runOnWorktreeCreate === true : candidate.runOnSettle === true,
+    );
+    const command = text(script?.command).trim();
+    return command.length > 0 ? command : null;
+  }
+
+  async setProjectScript(projectPath: string, kind: "setup" | "settle", command: string | null): Promise<string | null> {
+    const project = await this.canonicalProjectForPath(projectPath, true);
+    const projectId = text(project?.id);
+    if (!projectId) throw new Error(`No canonical T3 project exists for ${projectPath}`);
+    const scripts = asArray(project.scripts).map((script) => ({ ...script }));
+    const index = scripts.findIndex((candidate) =>
+      kind === "setup" ? candidate.runOnWorktreeCreate === true : candidate.runOnSettle === true,
+    );
+    const value = command?.trim() ?? "";
+    if (value.length === 0) {
+      if (index >= 0) {
+        scripts[index] = kind === "setup"
+          ? { ...scripts[index], runOnWorktreeCreate: false }
+          : { ...scripts[index], runOnSettle: false };
+      }
+    } else if (index >= 0) {
+      scripts[index] = { ...scripts[index], command: value };
+    } else {
+      scripts.push(kind === "setup"
+        ? {
+            id: "kone-worktree-setup",
+            name: "Worktree setup",
+            command: value,
+            icon: "configure",
+            runOnWorktreeCreate: true,
+          }
+        : {
+            id: "kone-settle",
+            name: "Settle",
+            command: value,
+            icon: "configure",
+            runOnWorktreeCreate: false,
+            runOnSettle: true,
+          });
+    }
+    const updated = await this.rpc.call("projects.mutate", {
+      type: "project.update",
+      commandId: uuid(),
+      projectId,
+      scripts,
+    });
+    this.upsertProject(updated);
+    return value.length > 0 ? value : null;
+  }
+
   async worktreeSetup(threadId: string): Promise<Wire | null> {
     await this.watchWorktreeSetup(threadId).catch(() => undefined);
     const deadline = Date.now() + 2_000;
@@ -3034,13 +3088,17 @@ export class T3KoneBackend {
     };
   }
 
-  private async scratchpadProject(projectPath: string, create: boolean): Promise<Wire | null> {
+  private async canonicalProjectForPath(projectPath: string, create: boolean): Promise<Wire | null> {
     await this.ensureShell();
     const canonicalProjectPath = this.t3ProjectPath(projectPath);
     const existing = this.projectsByRoot.get(canonicalProjectPath);
     if (existing) return existing;
     if (!create) return null;
     return await this.ensureProject(projectPath);
+  }
+
+  private async scratchpadProject(projectPath: string, create: boolean): Promise<Wire | null> {
+    return await this.canonicalProjectForPath(projectPath, create);
   }
 
   private async ensureScratchpadSubscription(projectId: string, projectPath: string): Promise<void> {

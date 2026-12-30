@@ -544,6 +544,19 @@ export function createT3KoneAgentApiParts(
           () => call<void>("agent.cancelWorkspace", [threadId]),
         )
       : (threadId) => call("agent.cancelWorkspace", [threadId]),
+    getProjectScript: directBackend
+      ? (projectPath, kind) => directOrDaemon(
+          () => directBackend.getProjectScript(projectPath, kind),
+          () => call<string | null>("agent.getProjectScript", [projectPath, kind]),
+        )
+      : (projectPath, kind) => call<string | null>("agent.getProjectScript", [projectPath, kind]),
+    setProjectScript: directBackend
+      ? (projectPath, kind, command) => directOrDaemon(
+          () => directBackend.setProjectScript(projectPath, kind, command),
+          () => call<string | null>("agent.setProjectScript", [projectPath, kind, command]),
+        )
+      : (projectPath, kind, command) => call<string | null>("agent.setProjectScript", [projectPath, kind, command]),
+
     linkThreadPullRequest: directBackend
       ? (threadId, link) => directOrDaemon(
           () => directBackend.linkThreadPullRequest(threadId, link),

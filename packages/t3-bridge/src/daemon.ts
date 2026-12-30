@@ -481,6 +481,11 @@ class KoneT3Backend extends T3KoneBackend {
       case "agent.cancelWorkspace":
         this.cancelWorkspaceWhenActive(text(args[0]));
         return null;
+      case "agent.getProjectScript":
+        return await this.getProjectScript(text(args[0]), text(args[1]) as "setup" | "settle");
+      case "agent.setProjectScript":
+        return await this.setProjectScript(text(args[0]), text(args[1]) as "setup" | "settle", args[2] === null ? null : text(args[2]));
+
       case "agent.respond":
         await this.respond(text(args[0]), text(args[1]), text(args[2]));
         return null;

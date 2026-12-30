@@ -487,3 +487,69 @@ test("bridges server-owned presets and model rules and forwards invalidations", 
   expect(events[0]?.type).toBe("presets.updated");
   expect(events[0]?.revision).toBe(5);
 });
+
+test("maps kone setup and settle scripts onto canonical project scripts", async () => {
+  const scriptedProject = {
+    ...project,
+    scripts: [
+      {
+        id: "lint",
+        name: "Lint",
+        command: "bun run lint",
+        icon: "lint",
+        runOnWorktreeCreate: false,
+      },
+      {
+        id: "existing-setup",
+        name: "Install",
+        command: "bun install",
+        icon: "configure",
+        runOnWorktreeCreate: true,
+      },
+    ],
+  };
+  const mutations: Wire[] = [];
+  const rpc = {
+    async call(tag: string, payload: Wire) {
+      if (tag === "projects.mutate") {
+        mutations.push(payload);
+        return { ...scriptedProject, scripts: payload.scripts };
+      }
+      throw new Error(`unexpected ${tag}`);
+    },
+    async subscribe(tag: string, _payload: Wire, onValues: (values: Wire[]) => void) {
+      if (tag === "orchestration.subscribeShell") {
+        onValues([{ kind: "snapshot", snapshot: { projects: [scriptedProject], threads: [], archivedThreads: [] } }]);
+      }
+      return tag;
+    },
+  };
+  const backend = new T3KoneBackend(rpc, { replayAsCodex: true });
+
+  expect(await backend.getProjectScript("/repo", "setup")).toBe("bun install");
+  expect(await backend.getProjectScript("/repo", "settle")).toBeNull();
+  expect(mutations).toHaveLength(0);
+
+  expect(await backend.setProjectScript("/repo", "settle", " docker compose down ")).toBe("docker compose down");
+  expect(mutations).toHaveLength(1);
+  expect(mutations[0]?.type).toBe("project.update");
+  expect(mutations[0]?.projectId).toBe(project.id);
+  expect(mutations[0]?.scripts).toHaveLength(3);
+  expect(mutations[0]?.scripts[0]?.command).toBe("bun run lint");
+  expect(mutations[0]?.scripts[2]).toMatchObject({
+    id: "kone-settle",
+    command: "docker compose down",
+    runOnWorktreeCreate: false,
+    runOnSettle: true,
+  });
+  expect(await backend.getProjectScript("/repo", "settle")).toBe("docker compose down");
+
+  expect(await backend.setProjectScript("/repo", "setup", null)).toBeNull();
+  expect(mutations).toHaveLength(2);
+  expect(mutations[1]?.scripts[1]).toMatchObject({
+    id: "existing-setup",
+    command: "bun install",
+    runOnWorktreeCreate: false,
+  });
+  expect(await backend.getProjectScript("/repo", "setup")).toBeNull();
+});
