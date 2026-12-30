@@ -2382,16 +2382,17 @@ export class T3KoneBackend {
 
   private ensureIdentitySubscription(): void {
     if (this.identityUnsupported || this.identitySubscription) return;
-    this.identitySubscription = this.rpc.subscribe("kone.identitySubscribe", {}, (values) => {
+    const subscription = this.rpc.subscribe("kone.identitySubscribe", {}, (values) => {
       for (const value of values) {
         const event = asObject(value);
         if (event.type !== "changed") continue;
         this.emit({ type: "roster.updated", revision: Number(event.revision) || 0 });
       }
-    }).catch((error) => {
+    });
+    this.identitySubscription = subscription;
+    void subscription.catch((error) => {
       if (isUnknownIdentityRpc(error)) this.identityUnsupported = true;
-      this.identitySubscription = undefined;
-      throw error;
+      if (this.identitySubscription === subscription) this.identitySubscription = undefined;
     });
   }
 
