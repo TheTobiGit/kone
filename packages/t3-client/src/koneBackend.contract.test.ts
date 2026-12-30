@@ -553,3 +553,51 @@ test("maps kone setup and settle scripts onto canonical project scripts", async 
   });
   expect(await backend.getProjectScript("/repo", "setup")).toBeNull();
 });
+
+function backendWithSubagent(childThreadId: string | null, sent: Wire[]): T3KoneBackend {
+  const rpc = {
+    async call(tag: string, payload: Wire) {
+      if (tag === "orchestration.getThreadProjection") {
+        return {
+          thread: parent,
+          messages: [],
+          visibleTurnItems: [],
+          turnItems: [],
+          subagents: [childThreadId === null ? { id: "tool-use-1" } : { id: "tool-use-1", childThreadId }],
+          runs: [],
+          checkpoints: [],
+        };
+      }
+      if (tag === "orchestration.dispatchCommand") {
+        sent.push(payload);
+        return {};
+      }
+      throw new Error(`unexpected ${tag}`);
+    },
+    async subscribe(tag: string, _payload: Wire, onValues: (values: Wire[]) => void) {
+      if (tag === "orchestration.subscribeShell") {
+        onValues([{ kind: "snapshot", snapshot: { projects: [project], threads: [parent], archivedThreads: [] } }]);
+      }
+      return tag;
+    },
+  };
+  return new T3KoneBackend(rpc, { replayAsCodex: true });
+}
+
+test("steers a spawned child through a canonical steer dispatch on its thread", async () => {
+  const sent: Wire[] = [];
+  const backend = backendWithSubagent(child.id, sent);
+  await backend.steerSubagent(parent.id, "tool-use-1", "Also cover the logout path.");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.type).toBe("message.dispatch");
+  expect(sent[0]?.threadId).toBe(child.id);
+  expect(sent[0]?.text).toBe("Also cover the logout path.");
+  expect(sent[0]?.deliveryIntent).toBe("steer");
+});
+
+test("refuses to steer a provider-native subagent with no child thread", async () => {
+  const sent: Wire[] = [];
+  const backend = backendWithSubagent(null, sent);
+  await expect(backend.steerSubagent(parent.id, "tool-use-1", "hello")).rejects.toThrow("read-only");
+  expect(sent).toHaveLength(0);
+});

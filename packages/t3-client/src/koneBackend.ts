@@ -1071,8 +1071,29 @@ export class T3KoneBackend {
     });
   }
 
-  async steerSubagent(_threadId: string, toolUseId: string, _message: string): Promise<void> {
-    throw new Error(`Canonical T3 cannot steer subagent ${toolUseId} yet`);
+  async steerSubagent(threadId: string, toolUseId: string, message: string): Promise<void> {
+    const projection = await this.rpc.call("orchestration.getThreadProjection", {
+      threadId,
+      fields: ["subagents"],
+    });
+    const subagent = asArray(projection.subagents).find((candidate) => text(candidate.id) === toolUseId);
+    const childThreadId = text(subagent?.childThreadId);
+    if (!childThreadId) {
+      // A provider-native subagent is read-only in canonical T3: its provider
+      // owns the run and no user message can reach it.
+      throw new Error(`Subagent ${toolUseId} is read-only while its provider runs it`);
+    }
+    await this.rpc.call("orchestration.dispatchCommand", {
+      type: "message.dispatch",
+      commandId: uuid(),
+      createdBy: "user",
+      creationSource: "web",
+      threadId: childThreadId,
+      messageId: uuid(),
+      text: message,
+      deliveryIntent: "steer",
+      dispatchMode: { type: "start_immediately" },
+    });
   }
 
   async interrupt(threadId: string): Promise<void> {
