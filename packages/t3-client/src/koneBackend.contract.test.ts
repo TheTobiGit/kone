@@ -76,3 +76,54 @@ test("attaches server-owned contract terms to thread and spawned-child surfaces"
   expect(historyRow?.contract).toEqual(terms);
   expect(historyRow?.contractClosed).toEqual({ at: 20, reason: "delivered" });
 });
+
+test("reads server-owned inbox rows and forwards live invalidations", async () => {
+  let inboxValues: ((values: Wire[]) => void) | undefined;
+  const rpc = {
+    async call(tag: string, payload: Wire) {
+      if (tag === "kone.inboxList") {
+        expect(payload.threadId).toBe(parent.id);
+        return [{
+          inboxId: "inbox_1",
+          kind: "answer",
+          urgent: false,
+          rings: true,
+          state: "unseen",
+          uncertainAt: null,
+          sender: { kind: "agent", threadId: child.id, relationship: "delegate", messageKind: "answer" },
+          body: "yes",
+          replyTo: "copy_1",
+          answers: { inboxId: "copy_1", excerpt: "can you" },
+          createdAt: 1,
+          seenAt: null,
+          seenVia: null,
+          turnId: null,
+          ackRequired: false,
+        }];
+      }
+      if (tag === "kone.inboxHistory") {
+        expect(payload).toEqual({ threadId: parent.id, limit: 20 });
+        return [{ inboxId: "inbox_0", kind: "question", state: "seen", uncertainAt: 2, body: "done" }];
+      }
+      throw new Error(`unexpected ${tag}`);
+    },
+    async subscribe(tag: string, _payload: Wire, onValues: (values: Wire[]) => void) {
+      if (tag === "kone.inboxSubscribe") inboxValues = onValues;
+      return tag;
+    },
+  };
+  const backend = new T3KoneBackend(rpc, { replayAsCodex: true });
+  const events: Wire[] = [];
+  backend.onEvent((event) => events.push(event));
+
+  const waiting = await backend.inboxList(parent.id);
+  const seen = await backend.inboxHistory(parent.id, 20);
+  expect(waiting[0]?.about).toBeNull();
+  expect(waiting[0]?.sender?.relationship).toBe("delegate");
+  expect(seen[0]?.uncertain).toBe(true);
+
+  inboxValues?.([{ type: "snapshot", threadId: parent.id }, { type: "changed", threadId: parent.id }]);
+  expect(events).toHaveLength(1);
+  expect(events[0]?.type).toBe("thread.inbox-changed");
+  expect(events[0]?.threadId).toBe(parent.id);
+});

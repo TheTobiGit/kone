@@ -22,7 +22,12 @@ import type {
   UserInputAnswerAttachments,
 } from "~/types/desktop";
 import { createT3DirectRpcClient, type T3DirectTicketMint } from "~/utils/t3DirectRpcClient";
-import { T3KoneBackend, isKoneIdentityUnavailable, isKoneUsageAttributionUnavailable } from "@kone/t3-client/koneBackend";
+import {
+  T3KoneBackend,
+  isKoneIdentityUnavailable,
+  isKoneInboxUnavailable,
+  isKoneUsageAttributionUnavailable,
+} from "@kone/t3-client/koneBackend";
 
 export type T3BridgeClientOptions = {
   url: string;
@@ -360,6 +365,7 @@ export function createT3KoneAgentApiParts(
   const eventSubscribers = new Set<(event: RuntimeEvent) => void>();
   let unsubscribeDirectEvents: (() => void) | undefined;
   let unsubscribeDaemonEvents: (() => void) | undefined;
+  let unsubscribeFallbackEvents: (() => void) | undefined;
   let pairingListenerInstalled = false;
   const seenCanonicalEvents = new Set<string>();
   const forwardEvent = (event: RuntimeEvent): void => {
@@ -390,6 +396,11 @@ export function createT3KoneAgentApiParts(
   };
   const subscribeEvents = (cb: (event: RuntimeEvent) => void): (() => void) => {
     eventSubscribers.add(cb);
+    // Stock fallback inboxes still live in the shell when a server lacks the
+    // additive RPCs. Their change events are outside T3's runtime stream, so
+    // keep the shell subscription alive beside whichever canonical source owns
+    // thread events.
+    unsubscribeFallbackEvents ??= fallback?.onEvent?.(forwardEvent);
     if (!pairingListenerInstalled) {
       pairingListenerInstalled = true;
       window.addEventListener("kone:t3-pairing-changed", () => void syncEventSource());
@@ -402,6 +413,8 @@ export function createT3KoneAgentApiParts(
       unsubscribeDirectEvents = undefined;
       unsubscribeDaemonEvents?.();
       unsubscribeDaemonEvents = undefined;
+      unsubscribeFallbackEvents?.();
+      unsubscribeFallbackEvents = undefined;
     };
   };
 
@@ -631,6 +644,34 @@ export function createT3KoneAgentApiParts(
           () => call("agent.readVisualSource", [attachmentId]),
         )
       : (attachmentId) => call("agent.readVisualSource", [attachmentId]),
+    inboxList: async (threadId) => {
+      try {
+        if (directBackend) {
+          return await directOrDaemon(
+            () => directBackend.inboxList(threadId),
+            () => call("agent.inboxList", [threadId]),
+          );
+        }
+        return await call("agent.inboxList", [threadId]);
+      } catch (error) {
+        if (isKoneInboxUnavailable(error) && fallback?.inboxList) return await fallback.inboxList(threadId);
+        throw error;
+      }
+    },
+    inboxHistory: async (threadId, limit) => {
+      try {
+        if (directBackend) {
+          return await directOrDaemon(
+            () => directBackend.inboxHistory(threadId, limit),
+            () => call("agent.inboxHistory", [threadId, limit]),
+          );
+        }
+        return await call("agent.inboxHistory", [threadId, limit]);
+      } catch (error) {
+        if (isKoneInboxUnavailable(error) && fallback?.inboxHistory) return await fallback.inboxHistory(threadId, limit);
+        throw error;
+      }
+    },
     taskList: directBackend
       ? (threadId) => directOrDaemon(
           () => directBackend.taskList(threadId),

@@ -117,6 +117,15 @@ export function isKoneIdentityUnavailable(error: unknown): boolean {
   );
 }
 
+export const KONE_INBOX_UNAVAILABLE = "KONE_INBOX_UNAVAILABLE";
+
+export function isKoneInboxUnavailable(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message.includes(KONE_INBOX_UNAVAILABLE) ||
+    error.message.includes("Unknown request tag: kone.inbox")
+  );
+}
+
 const isUnknownRpc = (error: unknown, tag: string): boolean =>
   error instanceof Error && error.message.includes(`Unknown request tag: ${tag}`);
 
@@ -153,6 +162,9 @@ export class T3KoneBackend {
   private readonly subscribingChildThreads = new Set<string>();
   private readonly taskListSubscriptions = new Set<string>();
   private readonly taskListSubscribing = new Set<string>();
+  private readonly inboxSubscriptions = new Set<string>();
+  private readonly inboxSubscribing = new Set<string>();
+  private inboxUnsupported = false;
   private identityUnsupported = false;
   private contractsUnsupported = false;
   private readonly contractRecordCache = new Map<string, Wire | null>();
@@ -2613,6 +2625,74 @@ export class T3KoneBackend {
       this.taskListSubscriptions.add(threadId);
     } finally {
       this.taskListSubscribing.delete(threadId);
+    }
+  }
+
+  private inboxUnavailableError(): Error {
+    return new Error(KONE_INBOX_UNAVAILABLE);
+  }
+
+  private normalizeInboxEntry(value: unknown): Wire {
+    const row = asObject(value);
+    const entry = {
+      ...row,
+      about: row.about ?? null,
+    };
+    if (row.uncertainAt !== null && row.uncertainAt !== undefined) entry.uncertain = true;
+    return entry;
+  }
+
+  private async ensureInboxSubscription(threadId: string): Promise<void> {
+    if (this.inboxUnsupported) throw this.inboxUnavailableError();
+    if (this.inboxSubscriptions.has(threadId) || this.inboxSubscribing.has(threadId)) return;
+    this.inboxSubscribing.add(threadId);
+    try {
+      await this.rpc.subscribe("kone.inboxSubscribe", { threadId }, (values) => {
+        for (const value of values) {
+          const event = asObject(value);
+          if (event.type !== "changed") continue;
+          this.emit({ ...this.baseEvent(threadId), type: "thread.inbox-changed" });
+        }
+      });
+      this.inboxSubscriptions.add(threadId);
+    } catch (error) {
+      if (isKoneInboxUnavailable(error)) {
+        this.inboxUnsupported = true;
+        throw this.inboxUnavailableError();
+      }
+      throw error;
+    } finally {
+      this.inboxSubscribing.delete(threadId);
+    }
+  }
+
+  /** Server-owned user-facing inbox rows. Additive kone-server only; stock T3
+   * throws KONE_INBOX_UNAVAILABLE so the shell can keep its local store. */
+  async inboxList(threadId: string): Promise<Wire[]> {
+    if (this.inboxUnsupported) throw this.inboxUnavailableError();
+    await this.ensureInboxSubscription(threadId);
+    try {
+      return asArray(await this.rpc.call("kone.inboxList", { threadId })).map((row) => this.normalizeInboxEntry(row));
+    } catch (error) {
+      if (isKoneInboxUnavailable(error)) {
+        this.inboxUnsupported = true;
+        throw this.inboxUnavailableError();
+      }
+      throw error;
+    }
+  }
+
+  async inboxHistory(threadId: string, limit = 20): Promise<Wire[]> {
+    if (this.inboxUnsupported) throw this.inboxUnavailableError();
+    await this.ensureInboxSubscription(threadId);
+    try {
+      return asArray(await this.rpc.call("kone.inboxHistory", { threadId, limit })).map((row) => this.normalizeInboxEntry(row));
+    } catch (error) {
+      if (isKoneInboxUnavailable(error)) {
+        this.inboxUnsupported = true;
+        throw this.inboxUnavailableError();
+      }
+      throw error;
     }
   }
 
