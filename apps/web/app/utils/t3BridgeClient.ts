@@ -10,6 +10,7 @@ import type {
   KoneAgentUsageApi,
   KoneRosterApi,
   KoneScratchpadApi,
+  KoneStudioApi,
   AgentUsageReport,
   QuotaCapableProvider,
   ModelDescriptor,
@@ -23,12 +24,15 @@ import type {
   UserInputAnswerAttachments,
 } from "~/types/desktop";
 import { createT3DirectRpcClient, type T3DirectTicketMint } from "~/utils/t3DirectRpcClient";
+import { mergeStudioLocalState, studioClientId } from "~/utils/studioLocalStore";
+import type { StudioLayout } from "~/types/studio";
 import {
   T3KoneBackend,
   isKoneBoardsUnavailable,
   isKoneIdentityUnavailable,
   isKoneInboxUnavailable,
   isKoneScratchpadsUnavailable,
+  isKoneStudioUnavailable,
   isKoneUsageAttributionUnavailable,
 } from "@kone/t3-client/koneBackend";
 
@@ -56,6 +60,8 @@ export type T3KoneAgentApiParts = {
   rosterOverrides: Partial<KoneRosterApi>;
   scratchpad: KoneScratchpadApi;
   scratchpadOverrides: Partial<KoneScratchpadApi>;
+  studio: KoneStudioApi;
+  studioOverrides: Partial<KoneStudioApi>;
 };
 
 
@@ -110,6 +116,7 @@ export function createT3KoneAgentApiParts(
   options: T3BridgeClientOptions,
   rosterFallback?: KoneRosterApi,
   scratchpadFallback?: KoneScratchpadApi,
+  studioFallback?: KoneStudioApi,
 ): T3KoneAgentApiParts {
   const listeners = new Set<(event: RuntimeEvent) => void>();
   let socket: WebSocket | undefined;
@@ -963,6 +970,56 @@ export function createT3KoneAgentApiParts(
   };
   const scratchpad = scratchpadOverrides;
 
+  const legacyStudio = studioFallback;
+  const requireLegacyStudio = (): KoneStudioApi => {
+    if (!legacyStudio) throw new Error("legacy studio unavailable");
+    return legacyStudio;
+  };
+  const canonicalStudioCall = async <T>(
+    canonical: () => Promise<T>,
+    daemonMethod: string,
+    args: unknown[],
+    legacy: () => Promise<T>,
+  ): Promise<T> => {
+    try {
+      if (directBackend) {
+        return await directOrDaemon(canonical, async () => await call<T>(daemonMethod, args));
+      }
+      return await call<T>(daemonMethod, args);
+    } catch (error) {
+      if (!isKoneStudioUnavailable(error) || !legacyStudio) throw error;
+      return await legacy();
+    }
+  };
+  const mergeCanonicalStudioLayout = (layout: Wire): StudioLayout | null => {
+    if (!layout) return null;
+    // SAFETY: T3KoneBackend normalizes canonical studio rows back to this exact
+    // kone plane shape, including project paths and client-local-null focus.
+    return mergeStudioLocalState(layout as StudioLayout);
+  };
+  // SAFETY: canonical T3 owns only arrangement/order/anchors/widths. The merge
+  // helper keeps focus and zen on this install, and the backend strips blank
+  // composer panes plus terminal restore hints before saving.
+  const studioOverrides: KoneStudioApi = {
+    load: () => canonicalStudioCall(
+      async () => mergeCanonicalStudioLayout(await directBackend!.studioLoad()),
+      "studio.load",
+      [],
+      () => requireLegacyStudio().load(),
+    ),
+    save: (input) => canonicalStudioCall(
+      async () => {
+        const result = await directBackend!.studioSave({ ...input, clientId: studioClientId() });
+        // SAFETY: the backend returns kone's small acknowledged-save shape or null.
+        return result as { savedAt: number } | null;
+      },
+      "studio.save",
+      [{ ...input, clientId: studioClientId() }],
+      () => requireLegacyStudio().save(input),
+    ),
+  };
+  const studio = studioOverrides;
+
   // SAFETY: every method not overridden here is deliberately still served by
   // the existing bridge while the migration is feature-flagged.
   const api = {
@@ -973,7 +1030,17 @@ export function createT3KoneAgentApiParts(
     quota,
     usage,
   } as KoneAgentApi;
-  return { api, overrides, historyOverrides, roster, rosterOverrides, scratchpad, scratchpadOverrides };
+  return {
+    api,
+    overrides,
+    historyOverrides,
+    roster,
+    rosterOverrides,
+    scratchpad,
+    scratchpadOverrides,
+    studio,
+    studioOverrides,
+  };
 }
 
 export function createT3KoneAgentApi(

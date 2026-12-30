@@ -305,3 +305,92 @@ test("creates the canonical project before a first server-owned scratchpad save"
   expect(mutate?.payload.workspaceRoot).toBe("/new-repo");
   expect(save?.payload.projectId).toBe(mutate?.payload.projectId);
 });
+
+
+test("bridges server-owned studio arrangement through canonical ids while stripping client-local state", async () => {
+  let studioValues: ((values: Wire[]) => void) | undefined;
+  const rpcCalls: Array<{ tag: string; payload: Wire }> = [];
+  const serverRows = [{
+    projectId: project.id,
+    panes: [
+      { id: "pane-thread", kind: "thread", anchor: { kind: "thread", threadId: parent.id }, width: 1 },
+      { id: "pane-terminal", kind: "terminal", anchor: { kind: "terminal" }, width: 0 },
+      { id: "pane-pad", kind: "scratchpad", anchor: { kind: "scratchpad", scratchpadId: null }, width: 2 },
+    ],
+  }];
+  const rpc = {
+    async call(tag: string, payload: Wire) {
+      rpcCalls.push({ tag, payload });
+      if (tag === "kone.studioGet") {
+        return { version: 2, rows: serverRows, revision: 2, updatedAt: 10 };
+      }
+      if (tag === "kone.studioSave") return { savedAt: 20, revision: 3 };
+      throw new Error(`unexpected ${tag}`);
+    },
+    async subscribe(tag: string, _payload: Wire, onValues: (values: Wire[]) => void) {
+      if (tag === "orchestration.subscribeShell") {
+        onValues([{ kind: "snapshot", snapshot: { projects: [project], threads: [parent], archivedThreads: [] } }]);
+      }
+      if (tag === "kone.studioSubscribe") studioValues = onValues;
+      return tag;
+    },
+  };
+  const backend = new T3KoneBackend(rpc, { replayAsCodex: true });
+  const events: Wire[] = [];
+  backend.onEvent((event) => events.push(event));
+
+  const loaded = await backend.studioLoad();
+  expect(loaded).toEqual({
+    version: 2,
+    focusedRow: null,
+    rows: [{
+      projectPath: "/repo",
+      focusedId: null,
+      panes: [
+        { id: "pane-thread", kind: "thread", anchor: { kind: "thread", threadId: parent.id }, width: 1 },
+        { id: "pane-terminal", kind: "terminal", anchor: { kind: "terminal", terminalId: null }, width: 0 },
+        { id: "pane-pad", kind: "scratchpad", anchor: { kind: "scratchpad", scratchpadId: null }, width: 2 },
+      ],
+    }],
+  });
+
+  const saved = await backend.studioSave({
+    clientId: "client-a",
+    layout: {
+      version: 2,
+      focusedRow: "/repo",
+      rows: [{
+        projectPath: "/repo",
+        focusedId: "pane-blank",
+        panes: [
+          { id: "pane-thread", kind: "thread", anchor: { kind: "thread", threadId: parent.id }, width: 1, zen: true },
+          { id: "pane-blank", kind: "thread", anchor: { kind: "thread", threadId: null }, width: 0 },
+          { id: "pane-terminal", kind: "terminal", anchor: { kind: "terminal", terminalId: "host-pty" }, width: 0 },
+          { id: "pane-pad", kind: "scratchpad", anchor: { kind: "scratchpad", scratchpadId: null }, width: 2 },
+        ],
+      }],
+    },
+  });
+  expect(saved).toEqual({ savedAt: 20 });
+  const save = rpcCalls.find((call) => call.tag === "kone.studioSave");
+  expect(save?.payload).toEqual({
+    rows: serverRows,
+    expectedRevision: 2,
+    clientId: "client-a",
+  });
+
+  studioValues?.([{
+    type: "saved",
+    layout: { version: 2, rows: serverRows, revision: 3, updatedAt: 20 },
+    savedAt: 20,
+    clientId: "client-b",
+  }]);
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({
+    type: "studio.updated",
+    revision: 3,
+    savedAt: 20,
+    clientId: "client-b",
+  });
+  expect(events[0]?.layout.rows[0]?.projectPath).toBe("/repo");
+});

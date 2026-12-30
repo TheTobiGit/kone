@@ -62,6 +62,8 @@ import { handOffCaret } from "~/utils/caretHandoff";
 import { enrichTextReference } from "~/utils/selectionActions";
 import { compactPropsForSession } from "~/utils/compactAvailability";
 import { usePendingThread } from "~/composables/useProject";
+import { studioArrangementSignature } from "~/composables/studioPersistenceRow";
+import { studioPlane } from "~/composables/useStudioPersistence";
 import {
   useStudioRowRegistry,
   type StudioRowApi,
@@ -357,6 +359,8 @@ const threadDock = ref<InstanceType<typeof ThreadDockStack> | null>(null);
 // thread adopted on the strip.
 const studioStore = useStudioPersistence(() => props.project.path);
 const studioReady = ref(false);
+const knownThreadIdsForRestore = ref<ReadonlySet<string> | undefined>(undefined);
+let applyingServerRow = false;
 /** Resolves once the async mount (provider detection → catalogs → studio restore)
  *  has finished. Callers that must not act on the pre-mount boot session — the
  *  composer target sync — await this instead of no-opping, which used to let a
@@ -432,6 +436,31 @@ const persistRow = useDebounceFn(() => {
 watch(studio.saveSignature, () => {
   void persistRow();
 });
+
+// Another client can rearrange this server-owned row while this one is open.
+// Apply only the arrangement signature: focus/zen are per-install, and a local
+// save already has the same arrangement in the plane, so it never restores over
+// itself. A removed row converges to an intentionally empty arrangement.
+watch(
+  () => {
+    const row = studioPlane().value?.rows.find((entry) => entry.projectPath === props.project.path);
+    return row ? studioArrangementSignature(row) : null;
+  },
+  (signature) => {
+    if (!studioReady.value || applyingServerRow) return;
+    const serialized = studio.serialize();
+    if (studioArrangementSignature(serialized) === (signature ?? "")) return;
+    const row =
+      studioPlane().value?.rows.find((entry) => entry.projectPath === props.project.path) ??
+      { projectPath: props.project.path, panes: [], focusedId: null };
+    applyingServerRow = true;
+    void studio
+      .restore(row, knownThreadIdsForRestore.value, { deferHeavyAttach: true })
+      .finally(() => {
+        applyingServerRow = false;
+      });
+  },
+);
 function setPaneWidth(id: string, width: number): void {
   studio.setWidth(id, width);
 }
@@ -1309,6 +1338,7 @@ onMounted(async () => {
   const savedRow = await savedRowReady;
   const row = savedRow ?? { projectPath: props.project.path, panes: [], focusedId: null };
   const knownThreadIds = await knownThreadIdsReady;
+  knownThreadIdsForRestore.value = knownThreadIds;
   // Land on the working-tree home unless we're resuming a specific thread.
   // Defer spawning the saved studio's focused thread/terminal — openThread +
   // agent start on mount would queue behind that work and leave git + history

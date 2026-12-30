@@ -2016,6 +2016,16 @@ export type RuntimeEvent =
       revision: number;
       updatedAt: number;
     })
+  // Another client changed the server-owned studio arrangement. Focus/zen are
+  // client-local and merged by the renderer; `clientId` lets the writer ignore
+  // its own echoed save.
+  | (AgentBaseEvent & {
+      type: "studio.updated";
+      layout: StudioLayout;
+      revision: number;
+      savedAt: number;
+      clientId: string | null;
+    })
   // A crew board changed; `part` says what. Re-read with boardsList.
   | (AgentBaseEvent & {
       type: "board.updated";

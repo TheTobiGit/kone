@@ -2053,6 +2053,21 @@ export type RuntimeEvent =
       savedAt: number;
       writer: ScratchpadWriter | null;
     })
+  // Another client changed the server-owned studio arrangement. The layout is
+  // already translated back to kone project paths; focus/zen remain client-local
+  // and are merged by the renderer rather than carried here. `clientId` lets the
+  // writer ignore its own echoed save.
+  | (BaseEvent & {
+      type: "studio.updated";
+      layout: {
+        version: 2;
+        rows: Array<{ projectPath: string; panes: unknown[]; focusedId: string | null }>;
+        focusedRow: string | null;
+      };
+      revision: number;
+      savedAt: number;
+      clientId: string | null;
+    })
   // A crew board changed (board_create, board_grant, board_write):
   // `part` says what — the board itself or its brief, who is on it, a rule,
   // or a status row. A view of the board reads it again; never journaled.

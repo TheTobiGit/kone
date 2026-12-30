@@ -1,12 +1,13 @@
 import { desktopBridge } from "~/utils/desktopBridge";
 import { createT3KoneAgentApiParts, type T3BridgeClientOptions } from "~/utils/t3BridgeClient";
 import { createT3DpopSession } from "~/utils/t3DpopSession";
-import type { KoneAgentApi, KoneDesktopApi, KoneRosterApi, KoneScratchpadApi } from "~/types/desktop";
+import type { KoneAgentApi, KoneDesktopApi, KoneRosterApi, KoneScratchpadApi, KoneStudioApi } from "~/types/desktop";
 import {
   deleteLocalScratchpad,
   readLocalScratchpads,
   saveLocalScratchpad,
 } from "~/utils/scratchpadLocalStore";
+import { readLocalStudioPlane, writeLocalStudioPlane } from "~/utils/studioLocalStore";
 
 // Browser-dev has no Electron roster to fall back to. In the frozen desktop
 // shell no fallback is passed here deliberately: the preload dispatcher owns
@@ -32,6 +33,17 @@ const browserScratchpadFallback: KoneScratchpadApi = {
   save: async (input) => saveLocalScratchpad(input),
   delete: async ({ scratchpadId, projectPath }) => {
     if (projectPath) deleteLocalScratchpad(projectPath, scratchpadId);
+  },
+};
+
+// Browser-dev's stock-T3 studio fallback is the same localStorage plane the
+// composable used before the server-owned arrangement existed. Electron keeps
+// its preload store through the override seam instead.
+const browserStudioFallback: KoneStudioApi = {
+  load: async () => readLocalStudioPlane(),
+  save: async ({ layout }) => {
+    writeLocalStudioPlane(layout);
+    return { savedAt: Date.now() };
   },
 };
 
@@ -88,11 +100,14 @@ export default defineNuxtPlugin({
       rosterOverrides,
       scratchpad,
       scratchpadOverrides,
+      studio,
+      studioOverrides,
     } = createT3KoneAgentApiParts(
       base?.agent as KoneAgentApi | undefined,
       clientOptions,
       shell?.installAgentOverride ? undefined : browserRosterFallback,
       shell?.installAgentOverride ? undefined : browserScratchpadFallback,
+      shell?.installAgentOverride ? undefined : browserStudioFallback,
     );
     const noop = () => () => {};
     // Browser-dev has no native shell. These surfaces are outside the first T3
@@ -151,6 +166,7 @@ export default defineNuxtPlugin({
       agent,
       roster,
       scratchpad,
+      studio,
     } as KoneDesktopApi;
     let replaced = false;
     try {
@@ -184,6 +200,11 @@ export default defineNuxtPlugin({
         if (!method) continue;
         // SAFETY: the scratchpad override paths are registered under the scratchpad root.
         target.installAgentOverride(`scratchpad.${key}`, method as (...args: never[]) => void);
+      }
+      for (const [key, method] of Object.entries(studioOverrides)) {
+        if (!method) continue;
+        // SAFETY: the studio override paths are registered under the studio root.
+        target.installAgentOverride(`studio.${key}`, method as (...args: never[]) => void);
       }
     }
   },

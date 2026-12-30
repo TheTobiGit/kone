@@ -569,6 +569,10 @@ class KoneT3Backend extends T3KoneBackend {
       case "scratchpad.delete":
         await this.scratchpadDelete(asObject(args[0]));
         return null;
+      case "studio.load":
+        return await this.studioLoad();
+      case "studio.save":
+        return await this.studioSave(asObject(args[0]));
       case "agent.tasks.get":
         return await this.taskList(text(args[0]));
       case "agent.queuedTurns":

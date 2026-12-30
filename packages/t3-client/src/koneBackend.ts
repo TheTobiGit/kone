@@ -144,6 +144,15 @@ export function isKoneScratchpadsUnavailable(error: unknown): boolean {
   );
 }
 
+export const KONE_STUDIO_UNAVAILABLE = "KONE_STUDIO_UNAVAILABLE";
+
+export function isKoneStudioUnavailable(error: unknown): boolean {
+  return error instanceof Error && (
+    error.message.includes(KONE_STUDIO_UNAVAILABLE) ||
+    error.message.includes("Unknown request tag: kone.studio")
+  );
+}
+
 const isUnknownRpc = (error: unknown, tag: string): boolean =>
   error instanceof Error && error.message.includes(`Unknown request tag: ${tag}`);
 
@@ -191,6 +200,9 @@ export class T3KoneBackend {
   private inboxUnsupported = false;
   private boardsUnsupported = false;
   private scratchpadsUnsupported = false;
+  private studioUnsupported = false;
+  private studioSubscription: Promise<void> | undefined;
+  private studioRevision = 0;
   private identityUnsupported = false;
   private contractsUnsupported = false;
   private readonly contractRecordCache = new Map<string, Wire | null>();
@@ -2958,6 +2970,217 @@ export class T3KoneBackend {
       if (isKoneScratchpadsUnavailable(error)) {
         this.scratchpadsUnsupported = true;
         throw this.scratchpadsUnavailableError();
+      }
+      throw error;
+    }
+  }
+
+  private studioUnavailableError(): Error {
+    return new Error(KONE_STUDIO_UNAVAILABLE);
+  }
+
+  private studioWidth(value: unknown): number {
+    return Math.min(64, Math.max(0, Math.round(Number(value) || 0)));
+  }
+
+  private canonicalStudioPane(value: unknown): Wire | null {
+    const row = asObject(value);
+    const id = text(row.id).trim();
+    const kind = text(row.kind);
+    const rawAnchor = asObject(row.anchor);
+    if (!id || id.length > 128 || text(rawAnchor.kind) !== kind) return null;
+    const width = this.studioWidth(row.width);
+    if (kind === "thread") {
+      // Blank composer panes are client-local. Only a pane backed by a canonical
+      // thread may roam into the server-owned plane.
+      const threadId = text(rawAnchor.threadId).trim();
+      if (!threadId) return null;
+      const anchor: Wire = { kind: "thread", threadId };
+      const sideChatSource = text(rawAnchor.sideChatSource).trim();
+      if (sideChatSource) anchor.sideChatSource = sideChatSource;
+      return { id, kind, anchor, width };
+    }
+    if (kind === "terminal") {
+      // A terminal pane is a slot in the arrangement; live PTY restore hints are host-local.
+      return { id, kind, anchor: { kind: "terminal" }, width };
+    }
+    if (kind === "scratchpad") {
+      const scratchpadId = text(rawAnchor.scratchpadId).trim();
+      return {
+        id,
+        kind,
+        anchor: { kind: "scratchpad", scratchpadId: scratchpadId || null },
+        width,
+      };
+    }
+    return null;
+  }
+
+  private async canonicalStudioRows(layout: unknown): Promise<Wire[]> {
+    await this.ensureShell();
+    const rows: Wire[] = [];
+    for (const rawRow of asArray(asObject(layout).rows)) {
+      const row = asObject(rawRow);
+      const projectPath = text(row.projectPath);
+      if (!projectPath) continue;
+      const panes = asArray(row.panes)
+        .map((pane) => this.canonicalStudioPane(pane))
+        .filter((pane) => pane !== null)
+        .slice(0, 16);
+      if (panes.length === 0) continue;
+      const project = await this.ensureProject(projectPath);
+      const projectId = text(project.id);
+      if (!projectId) continue;
+      rows.push({ projectId, panes });
+      if (rows.length >= 200) break;
+    }
+    return rows;
+  }
+
+  private normalizeStudioPane(value: unknown): Wire | null {
+    const row = asObject(value);
+    const id = text(row.id).trim();
+    const kind = text(row.kind);
+    const rawAnchor = asObject(row.anchor);
+    if (!id || text(rawAnchor.kind) !== kind) return null;
+    const width = this.studioWidth(row.width);
+    if (kind === "thread") {
+      const threadId = text(rawAnchor.threadId).trim();
+      if (!threadId) return null;
+      const anchor: Wire = { kind: "thread", threadId };
+      const sideChatSource = text(rawAnchor.sideChatSource).trim();
+      if (sideChatSource) anchor.sideChatSource = sideChatSource;
+      return { id, kind, anchor, width };
+    }
+    if (kind === "terminal") {
+      return { id, kind, anchor: { kind: "terminal", terminalId: null }, width };
+    }
+    if (kind === "scratchpad") {
+      const scratchpadId = text(rawAnchor.scratchpadId).trim();
+      return {
+        id,
+        kind,
+        anchor: { kind: "scratchpad", scratchpadId: scratchpadId || null },
+        width,
+      };
+    }
+    return null;
+  }
+
+  private normalizeStudioLayout(value: unknown): Wire {
+    const layout = asObject(value);
+    const rows: Wire[] = [];
+    for (const rawRow of asArray(layout.rows)) {
+      const row = asObject(rawRow);
+      const projectId = text(row.projectId);
+      const canonicalRoot = text(this.projects.get(projectId)?.workspaceRoot);
+      if (!canonicalRoot) continue;
+      const panes = asArray(row.panes)
+        .map((pane) => this.normalizeStudioPane(pane))
+        .filter((pane) => pane !== null);
+      if (panes.length === 0) continue;
+      rows.push({
+        projectPath: this.koneProjectPath(canonicalRoot),
+        panes,
+        focusedId: null,
+      });
+    }
+    return { version: 2, rows, focusedRow: null };
+  }
+
+  private studioLayoutRevision(value: unknown): number {
+    return Math.max(0, Number(asObject(value).revision) || 0);
+  }
+
+  private async fetchStudioLayout(): Promise<Wire> {
+    const result = await this.rpc.call("kone.studioGet", {});
+    this.studioRevision = this.studioLayoutRevision(result);
+    return this.normalizeStudioLayout(result);
+  }
+
+  private async ensureStudioSubscription(): Promise<void> {
+    if (this.studioUnsupported) throw this.studioUnavailableError();
+    if (this.studioSubscription) return await this.studioSubscription;
+    this.studioSubscription = (async () => {
+      await this.rpc.subscribe("kone.studioSubscribe", {}, (values) => {
+        for (const value of values) {
+          const event = asObject(value);
+          const layoutValue = asObject(event.layout);
+          const revision = this.studioLayoutRevision(layoutValue);
+          this.studioRevision = revision;
+          if (event.type !== "saved") continue;
+          this.emit({
+            ...this.baseEvent("studio"),
+            type: "studio.updated",
+            layout: this.normalizeStudioLayout(layoutValue),
+            revision,
+            savedAt: this.numericMs(event.savedAt),
+            clientId: text(event.clientId) || null,
+          });
+        }
+      });
+    })().catch((error) => {
+      this.studioSubscription = undefined;
+      if (isKoneStudioUnavailable(error)) {
+        this.studioUnsupported = true;
+        throw this.studioUnavailableError();
+      }
+      throw error;
+    });
+    return await this.studioSubscription;
+  }
+
+  /** Server-owned roaming studio arrangement. Focus, zen, blank composer panes,
+   * terminal restore hints, and strip feel remain client-local. Stock T3 throws
+   * KONE_STUDIO_UNAVAILABLE so the shell can keep its local compatibility store. */
+  async studioLoad(): Promise<Wire | null> {
+    if (this.studioUnsupported) throw this.studioUnavailableError();
+    await this.ensureShell();
+    await this.ensureStudioSubscription();
+    try {
+      return await this.fetchStudioLayout();
+    } catch (error) {
+      if (isKoneStudioUnavailable(error)) {
+        this.studioUnsupported = true;
+        throw this.studioUnavailableError();
+      }
+      throw error;
+    }
+  }
+
+  async studioSave(input: Wire): Promise<Wire | null> {
+    if (this.studioUnsupported) throw this.studioUnavailableError();
+    const rows = await this.canonicalStudioRows(input.layout);
+    await this.ensureStudioSubscription();
+    const clientId = text(input.clientId).trim();
+    try {
+      const result = asObject(await this.rpc.call("kone.studioSave", {
+        rows,
+        expectedRevision: this.studioRevision,
+        ...(clientId ? { clientId } : {}),
+      }));
+      if (typeof result.conflict === "number") {
+        this.studioRevision = result.conflict;
+        const layout = await this.fetchStudioLayout();
+        this.emit({
+          ...this.baseEvent("studio"),
+          type: "studio.updated",
+          layout,
+          revision: this.studioRevision,
+          savedAt: Date.now(),
+          clientId: null,
+        });
+        return null;
+      }
+      if (typeof result.savedAt === "number" && typeof result.revision === "number") {
+        this.studioRevision = result.revision;
+        return { savedAt: result.savedAt };
+      }
+      return null;
+    } catch (error) {
+      if (isKoneStudioUnavailable(error)) {
+        this.studioUnsupported = true;
+        throw this.studioUnavailableError();
       }
       throw error;
     }
