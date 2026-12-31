@@ -3037,6 +3037,24 @@ export class T3KoneBackend {
     });
   }
 
+  async vcsWorktrees(dir: string): Promise<Wire[]> {
+    const result = await this.rpc.call("kone.vcsWorktrees", { cwd: this.vcsCwd(dir) });
+    return Array.isArray(result) ? (result as Wire[]) : [];
+  }
+
+  async vcsWorktreeAdd(dir: string, input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsWorktreeAdd", { cwd: this.vcsCwd(dir), ...input }));
+  }
+
+  async vcsWorktreeRemove(dir: string, input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsWorktreeRemove", { cwd: this.vcsCwd(dir), ...input }));
+  }
+
+  async vcsWorktreePrune(dir: string): Promise<string[]> {
+    const result = await this.rpc.call("kone.vcsWorktreePrune", { cwd: this.vcsCwd(dir) });
+    return Array.isArray(result) ? result.filter((p): p is string => typeof p === "string") : [];
+  }
+
   async vcsGenerateCommitMessage(dir: string, branch: string | null): Promise<Wire | null> {
     const result = await this.rpc.call("kone.vcsGenerateCommitMessage", {
       cwd: this.vcsCwd(dir),

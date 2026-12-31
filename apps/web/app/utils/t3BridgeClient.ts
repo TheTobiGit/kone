@@ -313,6 +313,10 @@ type GitBridgedKeys =
   | "onActionProgress"
   | "detect"
   | "image"
+  | "worktrees"
+  | "worktreeAdd"
+  | "worktreeRemove"
+  | "worktreePrune"
   | "watchStatus";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
@@ -689,6 +693,61 @@ export function createT3GitApi(
         actionProgressListeners.delete(cb);
       };
     },
+    worktrees: async (dir) =>
+      route(
+        "git.worktrees",
+        [dir],
+        directBackend
+          ? async () => {
+              const result = await directBackend.vcsWorktrees(dir);
+              // SAFETY: the additive module emits kone's exact GitWorktree shape by design.
+              return result;
+            }
+          : undefined,
+        fallback?.worktrees ? () => fallback.worktrees!(dir) : undefined,
+      ),
+    worktreeAdd: async (dir, input) => {
+      const attempt = async (): Promise<GitWorktree> => {
+        const result = directBackend
+          ? await directOrDaemon(
+              () => directBackend.vcsWorktreeAdd(dir, input),
+              () => call<Wire>("git.worktreeAdd", [dir, input]),
+            )
+          : await call<Wire>("git.worktreeAdd", [dir, input]);
+        // SAFETY: server mutations answer {ok, detail}; a false answers as an error here.
+        const mutationResult = result as { ok?: boolean; detail?: string };
+        if (mutationResult.ok === false) throw new Error(mutationResult.detail ?? "Worktree add failed");
+        const list = await (directBackend
+          ? directOrDaemon(
+              () => directBackend.vcsWorktrees(dir),
+              () => call<Wire[]>("git.worktrees", [dir]),
+            )
+          : call<Wire[]>("git.worktrees", [dir])
+        ).catch(() => []);
+        // SAFETY: worktree list entries carry canonicalized absolute paths.
+        const entries: GitWorktree[] = list;
+        const match = entries.find((w) => w.path === input.path);
+        return match ?? { path: input.path, head: null, branch: input.branch, detached: false, bare: false, primary: false };
+      };
+      if (fallback?.worktreeAdd) {
+        return await attempt().catch(() => fallback.worktreeAdd!(dir, input));
+      }
+      return await attempt();
+    },
+    worktreeRemove: async (dir, input) =>
+      mutation(
+        "git.worktreeRemove",
+        [dir, input],
+        directBackend ? async () => await directBackend.vcsWorktreeRemove(dir, input) : undefined,
+        fallback?.worktreeRemove ? () => fallback.worktreeRemove!(dir, input) : undefined,
+      ),
+    worktreePrune: async (dir) =>
+      route(
+        "git.worktreePrune",
+        [dir],
+        directBackend ? async () => await directBackend.vcsWorktreePrune(dir) : undefined,
+        fallback?.worktreePrune ? () => fallback.worktreePrune!(dir) : undefined,
+      ),
     detect: async (dir) =>
       route(
         "git.detect",
