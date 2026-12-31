@@ -23,6 +23,9 @@ import type {
   ModelDescriptor,
   ProviderConfig,
   ProviderKind,
+  ProviderMaintenance,
+  ProviderUpdateOutcome,
+  ProviderUpdateResult,
   ProviderSettingsMap,
   ProviderSettingsSnapshot,
   ProviderStatus,
@@ -2144,6 +2147,106 @@ export function createT3KoneAgentApiParts(
         void mergedProviderSnapshot().then(cb).catch(() => {});
       });
     },
+
+    /* Canonical T3 owns provider maintenance end to end: version advisories ride
+     * the instance snapshots and server.updateProvider runs the update through
+     * the channel canonical itself detected. What does not cross over is kone's
+     * install-source detection (npm/bun/homebrew chips) — canonical derives the
+     * update command without exposing the channel, so rows report it unknown.
+     * A stock T3 server still answers these RPCs: both are core canonical
+     * surface, not additive-module work, so there is no legacy fallback. */
+    maintenance: async (): Promise<ProviderMaintenance[]> => {
+      const config = directBackend
+        ? await directOrDaemon(
+            () => directBackend.serverConfig(),
+            () => call("agent.providerConfig", []),
+          )
+        : await call<Wire>("agent.providerConfig", []);
+      return canonicalMaintenanceRows(config);
+    },
+    updateProvider: async (provider: ProviderKind): Promise<ProviderUpdateResult> => {
+      // Canonical answers an unsupported provider with a domain error rather than
+      // a failed update state; kone's pane expects a result row either way.
+      const updated = await (directBackend
+        ? directOrDaemon(
+            () => directBackend.serverUpdateProvider({ provider }),
+            () => call("agent.providerUpdate", [{ provider }]),
+          )
+        : call<Wire>("agent.providerUpdate", [{ provider }])
+      ).catch((error) => ({ __updateError: error instanceof Error ? error.message : String(error) }));
+      if (updated.__updateError) {
+        return {
+          provider,
+          outcome: "failed",
+          message: updated.__updateError,
+          output: null,
+          maintenance: canonicalMaintenanceRow(provider, {}),
+          statuses: [],
+        };
+      }
+      const config = { providers: updated.providers ?? [] };
+      const rows = canonicalMaintenanceRows(config);
+      // SAFETY: the update input names a kone provider kind, and canonical keys
+      // maintenance rows by the matching driver kind.
+      const row = rows.find((entry) => entry.provider === provider) ?? canonicalMaintenanceRow(provider, {});
+      const state = updated.providers?.find?.((entry: Wire) => entry?.driver === provider)?.updateState;
+      const status = state?.status ?? "failed";
+      const outcome: ProviderUpdateOutcome =
+        status === "succeeded" ? "succeeded" : status === "unchanged" ? "unchanged" : "failed";
+      const surface = t3ProviderSurface(config, options.replayAsCodex === true);
+      return {
+        provider,
+        outcome,
+        message: state?.message ?? null,
+        output: state?.output ?? null,
+        maintenance: row,
+        // SAFETY: t3ProviderSurface is the shared converter whose statuses the
+        // daemon already emits for this exact kone contract.
+        statuses: surface.statuses as ProviderStatus[],
+      };
+    },
+  };
+
+  const canonicalMaintenanceRow = (provider: ProviderKind, instance: Wire): ProviderMaintenance => {
+    const advisory = instance?.versionAdvisory;
+    const standing = advisory?.status === "behind_latest" ? "behind" : advisory?.status === "current" ? "current" : "unknown";
+    return {
+      provider,
+      installSource: "unknown",
+      binary: null,
+      resolvedPath: null,
+      realPath: null,
+      packageName: null,
+      currentVersion: advisory?.currentVersion ?? null,
+      latestVersion: advisory?.latestVersion ?? null,
+      latestKnowable: advisory != null,
+      standing,
+      updateCommand: advisory?.updateCommand ?? null,
+      canUpdate: advisory?.canUpdate === true,
+      checkedAt: advisory?.checkedAt ? Date.parse(advisory.checkedAt) : null,
+    };
+  };
+
+  const canonicalMaintenanceRows = (config: Wire): ProviderMaintenance[] => {
+    const rows: ProviderMaintenance[] = [];
+    const byDriver = new Map<string, Wire>();
+    const entries = Array.isArray(config?.providers) ? config.providers : [];
+    for (const instance of entries) {
+      // SAFETY: canonical server config validates driver as a branded slug at
+      // the wire boundary, so a present value is already a non-empty string.
+      const driver = instance?.driver as string | undefined;
+      if (!driver) continue;
+      const existing = byDriver.get(driver);
+      // One row per driver; an enabled instance wins so the row reflects the copy in use.
+      if (!existing || (instance.enabled === true && existing.enabled !== true)) byDriver.set(driver, instance);
+    }
+    for (const [driver, instance] of byDriver) {
+      // SAFETY: canonical driver kinds match kone provider kinds for the shared
+      // providers; foreign drivers simply surface as their own rows, which the
+      // settings pane already tolerates.
+      rows.push(canonicalMaintenanceRow(driver as ProviderKind, instance));
+    }
+    return rows;
   };
 
   // SAFETY: every method not overridden here is deliberately still served by

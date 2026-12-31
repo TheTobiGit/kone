@@ -3068,6 +3068,14 @@ export class T3KoneBackend {
     return result === null ? null : asObject(result);
   }
 
+  async serverConfig(): Promise<Wire> {
+    return asObject(await this.rpc.call("server.getConfig", {}));
+  }
+
+  async serverUpdateProvider(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("server.updateProvider", input));
+  }
+
   async publishRepository(input: Wire): Promise<Wire> {
     return asObject(await this.rpc.call("sourceControl.publishRepository", input));
   }
