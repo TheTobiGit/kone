@@ -3430,13 +3430,6 @@ export type KoneAgentApi = {
   /** Update one provider's CLI through the channel that installed it, then
    *  re-probe. Resolves with the transcript and the refreshed surface. */
   updateProvider: (provider: ProviderKind) => Promise<ProviderUpdateResult>;
-  /** Run the thread-retention sweep now rather than on its timer; quiet
-   *  threads settle while someone is looking. Resolves when the pass ends. */
-  sweepRetention: () => Promise<void>;
-  /** Days an unused worktree is kept before cleanup removes it; null is off. */
-  worktreeCleanupDays: () => Promise<number | null>;
-  /** Save the cleanup window and run a pass; answers the stored value. */
-  setWorktreeCleanupDays: (days: number | null) => Promise<number | null>;
   /** Persisted conversation history (read-only). */
   history: KoneAgentHistoryApi;
   /** Ranged token/cost accounting over the same per-turn rows history is built
