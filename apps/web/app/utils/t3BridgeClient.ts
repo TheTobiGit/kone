@@ -15,7 +15,10 @@ import type {
   AgentUsageReport,
   QuotaCapableProvider,
   ModelDescriptor,
+  ProviderConfig,
   ProviderKind,
+  ProviderSettingsMap,
+  ProviderSettingsSnapshot,
   ProviderStatus,
   RuntimeEvent,
   SendTurnInput,
@@ -1167,11 +1170,136 @@ export function createT3KoneAgentApiParts(
   };
   const presets = presetsOverrides;
 
+  /* Canonical provider settings cover the fields T3's server owns — binaryPath,
+   *  homeDir (canonical homePath) and enabled — for the providers both sides share.
+   *  server.getSettings/updateSettings are core canonical RPCs present on every T3
+   *  server, so the trio has no stock-server fallback in canonical mode; kone-only
+   *  fields (picker preferences, env passthrough, handoff cap) stay on the legacy
+   *  store and merge underneath. Every merged snapshot carries a fresh monotonic
+   *  revision so the renderer's newer-wins ordering always applies it regardless of
+   *  which store produced the write. Cross-client canonical writes do not push —
+   *  canonical T3 exposes no provider-settings event — the accepted gap this round. */
+  const CANONICAL_PROVIDER_SETTINGS = new Set(["codex", "claudeAgent", "cursor", "opencode", "antigravity"]);
+  let providerSettingsClock = 0;
+
+  const canonicalProviderSettingsRead = async (): Promise<Record<string, { binaryPath: string; homeDir: string; enabled: boolean }>> =>
+    directBackend
+      ? await directOrDaemon(
+          () => directBackend.providerSettingsRead(),
+          () => call("agent.providerSettings.read", []),
+        )
+      : await call("agent.providerSettings.read", []);
+
+  const legacyProviderSnapshot = async (): Promise<ProviderSettingsSnapshot | null> => {
+    if (!fallback?.getSettingsSnapshot) return null;
+    try {
+      return await fallback.getSettingsSnapshot();
+    } catch {
+      return null;
+    }
+  };
+
+  const mergedProviderSnapshot = async (): Promise<ProviderSettingsSnapshot> => {
+    const [canonical, legacy] = await Promise.all([canonicalProviderSettingsRead(), legacyProviderSnapshot()]);
+    providerSettingsClock += 1;
+    const settings: ProviderSettingsMap = { ...(legacy?.settings ?? {}) };
+    for (const [provider, entry] of Object.entries(canonical)) {
+      // SAFETY: the canonical read is keyed by the provider kinds the backend
+      // itself enumerates, so every key is a valid ProviderKind.
+      const key = provider as ProviderKind;
+      settings[key] = { ...(settings[key] ?? {}), ...entry };
+    }
+    const snapshot: ProviderSettingsSnapshot = {
+      revision: providerSettingsClock,
+      settings,
+      legacyImportPending: legacy?.legacyImportPending ?? false,
+    };
+    if (legacy?.providerOrder) snapshot.providerOrder = [...legacy.providerOrder];
+    if (legacy?.healthCheckIntervalSec !== undefined) snapshot.healthCheckIntervalSec = legacy.healthCheckIntervalSec;
+    return snapshot;
+  };
+
+  const canonicalProviderPatch = (provider: ProviderKind, patch: ProviderConfig): Wire => {
+    const canonical: Wire = {};
+    if (!CANONICAL_PROVIDER_SETTINGS.has(provider)) return canonical;
+    if ("binaryPath" in patch) canonical.binaryPath = patch.binaryPath ?? "";
+    if ("homeDir" in patch) canonical.homeDir = patch.homeDir ?? "";
+    if ("enabled" in patch) canonical.enabled = patch.enabled !== false;
+    return canonical;
+  };
+
+  const writeCanonicalProviderSettings = async (provider: ProviderKind, canonical: Wire): Promise<void> => {
+    if (Object.keys(canonical).length === 0) return;
+    if (directBackend) {
+      await directOrDaemon(
+        () => directBackend.providerSettingsPatch(provider, canonical),
+        () => call("agent.providerSettings.patch", [provider, canonical]),
+      );
+      return;
+    }
+    await call("agent.providerSettings.patch", [provider, canonical]);
+  };
+
+  const providerSettingsOverrides = {
+    getSettings: async (): Promise<ProviderSettingsMap> => (await mergedProviderSnapshot()).settings,
+    getSettingsSnapshot: async (): Promise<ProviderSettingsSnapshot> => await mergedProviderSnapshot(),
+    patchSettings: async (provider: ProviderKind, patch: ProviderConfig): Promise<ProviderSettingsSnapshot> => {
+      const canonical = canonicalProviderPatch(provider, patch);
+      const rest: ProviderConfig = { ...patch };
+      if (CANONICAL_PROVIDER_SETTINGS.has(provider)) {
+        delete rest.binaryPath;
+        delete rest.homeDir;
+        delete rest.enabled;
+      }
+      const writes: Promise<unknown>[] = [writeCanonicalProviderSettings(provider, canonical)];
+      if (Object.keys(rest).length > 0 && fallback?.patchSettings) writes.push(fallback.patchSettings(provider, rest));
+      await Promise.all(writes);
+      return await mergedProviderSnapshot();
+    },
+    setSettings: async (provider: ProviderKind, config: ProviderConfig): Promise<ProviderSettingsMap> => {
+      // Whole-entry replace semantics: absent canonical keys clear server-side.
+      const canonical: Wire = CANONICAL_PROVIDER_SETTINGS.has(provider)
+        ? {
+            binaryPath: config.binaryPath ?? "",
+            homeDir: config.homeDir ?? "",
+            enabled: config.enabled ?? true,
+          }
+        : {};
+      const rest: ProviderConfig = { ...config };
+      if (CANONICAL_PROVIDER_SETTINGS.has(provider)) {
+        delete rest.binaryPath;
+        delete rest.homeDir;
+        delete rest.enabled;
+      }
+      const writes: Promise<unknown>[] = [writeCanonicalProviderSettings(provider, canonical)];
+      if (fallback?.setSettings) writes.push(fallback.setSettings(provider, rest));
+      await Promise.all(writes);
+      return (await mergedProviderSnapshot()).settings;
+    },
+    patchGlobalSettings: async (patch: Wire): Promise<ProviderSettingsSnapshot> => {
+      // Provider order and the health-check interval are kone-only (the latter
+      // obsolete canonically): legacy store only, merged view on top.
+      if (fallback?.patchGlobalSettings) await fallback.patchGlobalSettings(patch);
+      return await mergedProviderSnapshot();
+    },
+    importLegacySettings: async (legacyImport: Wire): Promise<ProviderSettingsSnapshot> => {
+      if (fallback?.importLegacySettings) await fallback.importLegacySettings(legacyImport);
+      return await mergedProviderSnapshot();
+    },
+    onSettingsChanged: (cb: (snapshot: ProviderSettingsSnapshot) => void): (() => void) => {
+      if (!fallback?.onSettingsChanged) return () => {};
+      return fallback.onSettingsChanged(() => {
+        void mergedProviderSnapshot().then(cb).catch(() => {});
+      });
+    },
+  };
+
   // SAFETY: every method not overridden here is deliberately still served by
   // the existing bridge while the migration is feature-flagged.
   const api = {
     ...base,
     ...overrides,
+    ...providerSettingsOverrides,
     history,
     skills,
     quota,

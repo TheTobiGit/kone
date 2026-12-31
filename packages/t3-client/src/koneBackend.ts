@@ -3460,6 +3460,67 @@ export class T3KoneBackend {
   /** kone's skill and plugin toggles roam through the additive server module.
    *  Reads and writes throw KONE_SKILL_SETTINGS_UNAVAILABLE against stock T3 so
    *  the shell keeps its local file-backed store. */
+  /** Canonical per-provider settings for the fields T3's server owns: binaryPath
+   *  and homePath (kone's homeDir) inside the driver config, enabled on the
+   *  instance envelope. Keyed by kone provider kind — which matches T3's driver
+   *  kind for every shared provider. The replay remapping deliberately does not
+   *  apply: devReplay is a test fixture, never the user's codex configuration. */
+  async providerSettingsRead(): Promise<Record<string, { binaryPath: string; homeDir: string; enabled: boolean }>> {
+    const settings = asObject(await this.rpc.call("server.getSettings", {}));
+    const instances = asObject(settings.providerInstances);
+    const out: Record<string, { binaryPath: string; homeDir: string; enabled: boolean }> = {};
+    for (const provider of ["codex", "claudeAgent", "cursor", "opencode", "antigravity"]) {
+      const instance = asObject(instances[provider]);
+      if (!text(instance.driver)) continue;
+      const config = asObject(instance.config);
+      // Canonical is authoritative for the trio in canonical mode: unset reads
+      // as empty rather than falling through to the legacy store, because the
+      // server — not the legacy store — decides what it launches.
+      out[provider] = {
+        binaryPath: text(config.binaryPath).trim(),
+        homeDir: text(config.homePath).trim(),
+        enabled: instance.enabled !== false && config.enabled !== false,
+      };
+    }
+    return out;
+  }
+
+  /** Writes the canonical trio for one provider through a read-modify-write
+   *  upsert. `enabled` becomes the single instance-level source of truth: any
+   *  stale driver-config copy is removed so the two cannot disagree. Missing
+   *  instances are created with the driver kind equal to the instance id, which
+   *  is how T3 hydration keys default instances. Throws when the server does
+   *  not know the settings RPCs — the caller treats that as the stock-T3 fallback. */
+  async providerSettingsPatch(provider: string, patch: Wire): Promise<void> {
+    const settings = asObject(await this.rpc.call("server.getSettings", {}));
+    const instances = asObject(settings.providerInstances);
+    const existing = asObject(instances[provider]);
+    const config = { ...asObject(existing.config) };
+    if ("binaryPath" in patch) {
+      const value = text(patch.binaryPath).trim();
+      if (value) config.binaryPath = value;
+      else delete config.binaryPath;
+    }
+    if ("homeDir" in patch) {
+      const value = text(patch.homeDir).trim();
+      if (value) config.homePath = value;
+      else delete config.homePath;
+    }
+    const instance: Wire = {
+      ...existing,
+      driver: text(existing.driver) || provider,
+      config,
+    };
+    if ("enabled" in patch) {
+      instance.enabled = patch.enabled !== false;
+      delete config.enabled;
+    }
+    await this.rpc.call("server.updateSettings", {
+      patch: {},
+      providerInstanceMutation: { operation: "upsert", instanceId: provider, instance },
+    });
+  }
+
   async skillsReadInternalSettings(): Promise<{ disabled: string[]; disabledPlugins: string[] }> {
     const settings = asObject(await this.rpc.call("kone.skillSettingsGet", {}));
     return {

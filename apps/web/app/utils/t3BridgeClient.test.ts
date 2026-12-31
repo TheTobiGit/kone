@@ -200,3 +200,89 @@ describe("browserPresetFallback", () => {
     expect((await browserPresetFallback.nativeList()).length).toBe(5);
   });
 });
+
+describe("createT3KoneAgentApiParts provider settings", () => {
+  function harness(canonicalRead: Record<string, { binaryPath: string; homeDir: string; enabled: boolean }>) {
+    const daemonCalls: { method: string; args: unknown[] }[] = [];
+    const legacyCalls: string[] = [];
+    const originalFetch = globalThis.fetch;
+    // SAFETY: the test double implements fetch's exact call shape; narrowing it
+    // to typeof fetch only exposes the standard global type expected by callers.
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      // SAFETY: this test owns every request body it parses below; the daemon
+      // method and args fields shape the canned response per call.
+      const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; args?: unknown[] };
+      daemonCalls.push({ method: body.method ?? "", args: body.args ?? [] });
+      if (body.method === "agent.providerSettings.read") {
+        return new Response(JSON.stringify({ ok: true, result: canonicalRead }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true, result: { ok: true } }), { status: 200 });
+    }) as typeof fetch;
+    const fallback = {
+      getSettingsSnapshot: async () => {
+        legacyCalls.push("getSettingsSnapshot");
+        return {
+          revision: 3,
+          legacyImportPending: false,
+          settings: {
+            codex: { binaryPath: "/legacy/codex", hiddenModels: ["gpt-5"], showInPicker: true },
+            droid: { enabled: false },
+          },
+        };
+      },
+      patchSettings: async () => {
+        legacyCalls.push("patchSettings");
+        return { revision: 4, legacyImportPending: false, settings: {} };
+      },
+    };
+    return { daemonCalls, legacyCalls, fallback, restore: () => { globalThis.fetch = originalFetch; } };
+  }
+
+  test("merges canonical trio over the legacy store in snapshots", async () => {
+    const h = harness({ codex: { binaryPath: "/canonical/codex", homeDir: "/canon/home", enabled: false } });
+    try {
+      // SAFETY: the partial fallback double covers exactly the provider-settings
+      // surface under test; the merge only reads those methods off it.
+      const parts = createT3KoneAgentApiParts(h.fallback as never, { url: "http://127.0.0.1:9", token: "test" });
+      const snapshot = await parts.api.getSettingsSnapshot();
+      expect(snapshot.settings.codex?.binaryPath).toBe("/canonical/codex");
+      expect(snapshot.settings.codex?.homeDir).toBe("/canon/home");
+      expect(snapshot.settings.codex?.enabled).toBe(false);
+      // kone-only fields merge through from the legacy store underneath.
+      expect(snapshot.settings.codex?.hiddenModels).toEqual(["gpt-5"]);
+      // providers with no canonical instance keep their legacy values.
+      expect(snapshot.settings.droid?.enabled).toBe(false);
+    } finally {
+      h.restore();
+    }
+  });
+
+  test("patchSettings splits the canonical trio from kone-only fields", async () => {
+    const h = harness({});
+    try {
+      // SAFETY: same partial-double reasoning as the merge test above.
+      const parts = createT3KoneAgentApiParts(h.fallback as never, { url: "http://127.0.0.1:9", token: "test" });
+      await parts.api.patchSettings("codex", { binaryPath: "/new/codex", enabled: true, hiddenModels: ["x"] });
+      const write = h.daemonCalls.find((call) => call.method === "agent.providerSettings.patch");
+      expect(write?.args).toEqual(["codex", { binaryPath: "/new/codex", enabled: true }]);
+      // only the kone-only remainder reaches the legacy store.
+      expect(h.legacyCalls).toContain("patchSettings");
+    } finally {
+      h.restore();
+    }
+  });
+
+  test("non-canonical providers write only to the legacy store", async () => {
+    const h = harness({});
+    try {
+      // SAFETY: same partial-double reasoning as the merge test above.
+      const parts = createT3KoneAgentApiParts(h.fallback as never, { url: "http://127.0.0.1:9", token: "test" });
+      await parts.api.patchSettings("droid", { enabled: false });
+      expect(h.daemonCalls.some((call) => call.method === "agent.providerSettings.patch")).toBe(false);
+      expect(h.legacyCalls).toContain("patchSettings");
+    } finally {
+      h.restore();
+    }
+  });
+});
+

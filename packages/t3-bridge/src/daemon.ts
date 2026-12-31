@@ -590,6 +590,11 @@ class KoneT3Backend extends T3KoneBackend {
       case "scratchpad.delete":
         await this.scratchpadDelete(asObject(args[0]));
         return null;
+      case "agent.providerSettings.read":
+        return await this.providerSettingsRead();
+      case "agent.providerSettings.patch":
+        await this.providerSettingsPatch(text(args[0]), asObject(args[1]));
+        return { ok: true };
       case "agent.skills.internalRead":
         return await this.skillsReadInternalSettings();
       case "agent.skills.internalWrite":
