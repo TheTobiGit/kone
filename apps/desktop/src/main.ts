@@ -19,9 +19,7 @@ import { titleBarOptions } from "./chrome.js";
 import { registerFsIpc } from "./modules/fs/fs.js";
 import { cancelAllClones, registerGitIpc } from "./modules/git/index.js";
 import { registerSystemIpc } from "./modules/system/system.js";
-import { registerRosterIpc } from "./modules/roster/index.js";
 import { registerAvatarsIpc } from "./modules/avatars/index.js";
-import { registerPresetsIpc } from "./modules/presets/index.js";
 import { registerAppStateIpc } from "./modules/appState/index.js";
 import { registerJevIpc } from "./modules/jev/index.js";
 import { registerTerminalIpc, shutdownTerminals } from "./modules/terminal/index.js";
@@ -316,12 +314,6 @@ function registerIpc() {
 
   // Jev: the router that picks which agent answers a request.
   registerJevIpc();
-
-  // The roster: the agents you can hand work to, and each project's team.
-  registerRosterIpc();
-
-  // Preset sub-agents: reusable definitions a spawn is cut from.
-  registerPresetsIpc();
 
   // What the renderer knows about itself and the main process does not — the
   // resolved agent roster and the thread strip's settings — mirrored so the

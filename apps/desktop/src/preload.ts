@@ -3,14 +3,10 @@ import { contextBridge, ipcRenderer, webFrame, type IpcRendererEvent } from "ele
 import type { QueuedTurnEditPatch } from "@kone/agent-core/conversationStoreTypes.js";
 
 import type {
-  AgentRecord,
   ConversationSearchHit,
   ConversationSearchOptions,
   QueuedTurnRow,
   StoredThreadPage,
-  SubagentPresetRecord,
-  NativeSubagentConfig,
-  ThreadAgentBinding,
   TurnCheckpointRecord,
 } from "@kone/agent-core/ConversationStore.js";
 import type { AgentInventory, InvokableSkill } from "@kone/agent-core/inventory/types.js";
@@ -110,28 +106,6 @@ import type {
 } from "./modules/terminal/index.js";
 import type { ProviderSignInStart } from "./agent/providerSignInIpc.js";
 import type { JevRouteInput, JevRouteResult, JevStatus } from "./modules/jev/index.js";
-import type {
-  RosterBindInput,
-  RosterCarryInput,
-  RosterCreateInput,
-  RosterDeleteInput,
-  RosterDuplicateInput,
-  RosterHydrateInput,
-  RosterSelectInput,
-  RosterSnapshot,
-  RosterTeamInput,
-  RosterTeamMemberInput,
-  RosterUpdateInput,
-} from "./modules/roster/index.js";
-import type {
-  PresetCreateInput,
-  PresetDeleteInput,
-  ModelPreferencesResult,
-  ModelPreferencesSaveInput,
-  PresetNativeConfigInput,
-  PresetNativeConfigResult,
-  PresetUpdateInput,
-} from "./modules/presets/index.js";
 import type { AvatarFetchInput, AvatarFetchResult } from "./modules/avatars/index.js";
 import type { DirListing, ProjectDirListing, ProjectFileText } from "./modules/fs/fs.js";
 import type { AppearancePush, ThemeMode } from "./modules/system/system.js";
@@ -1053,45 +1027,31 @@ const api = {
     save: (): Promise<never> => Promise.reject(new Error("studio layout moved server-side")),
   },
   roster: {
-    hydrate: (input: RosterHydrateInput): Promise<RosterSnapshot> =>
-      ipcRenderer.invoke("roster:hydrate", input),
-    create: (input: RosterCreateInput): Promise<AgentRecord | null> =>
-      ipcRenderer.invoke("roster:create", input),
-    update: (input: RosterUpdateInput): Promise<AgentRecord | null> =>
-      ipcRenderer.invoke("roster:update", input),
-    delete: (input: RosterDeleteInput): Promise<boolean> =>
-      ipcRenderer.invoke("roster:delete", input),
-    duplicate: (input: RosterDuplicateInput): Promise<AgentRecord | null> =>
-      ipcRenderer.invoke("roster:duplicate", input),
-    team: (input: RosterTeamInput): Promise<AgentRecord[]> =>
-      ipcRenderer.invoke("roster:team", input),
-    addToTeam: (input: RosterTeamMemberInput): Promise<boolean> =>
-      ipcRenderer.invoke("roster:team-add", input),
-    removeFromTeam: (input: RosterTeamMemberInput): Promise<void> =>
-      ipcRenderer.invoke("roster:team-remove", input),
-    bind: (input: RosterBindInput): Promise<ThreadAgentBinding | null> =>
-      ipcRenderer.invoke("roster:bind", input),
-    carry: (input: RosterCarryInput): Promise<ThreadAgentBinding | null> =>
-      ipcRenderer.invoke("roster:carry", input),
-    select: (input: RosterSelectInput): Promise<void> =>
-      ipcRenderer.invoke("roster:select", input),
+    // Server-owned in canonical mode: wrap-target stubs only, never executed
+    // while the T3 bridge is active.
+    hydrate: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
+    create: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
+    update: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
+    delete: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
+    duplicate: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
+    team: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
+    addToTeam: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
+    removeFromTeam: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
+    bind: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
+    carry: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
+    select: (): Promise<never> => Promise.reject(new Error("roster moved server-side")),
   },
   presets: {
-    list: (): Promise<SubagentPresetRecord[]> => ipcRenderer.invoke("presets:list"),
-    create: (input: PresetCreateInput): Promise<SubagentPresetRecord | null> =>
-      ipcRenderer.invoke("presets:create", input),
-    update: (input: PresetUpdateInput): Promise<SubagentPresetRecord | null> =>
-      ipcRenderer.invoke("presets:update", input),
-    delete: (input: PresetDeleteInput): Promise<boolean> =>
-      ipcRenderer.invoke("presets:delete", input),
-    nativeList: (): Promise<NativeSubagentConfig[]> =>
-      ipcRenderer.invoke("presets:native-list"),
-    nativeConfig: (input: PresetNativeConfigInput): Promise<PresetNativeConfigResult | null> =>
-      ipcRenderer.invoke("presets:native-config", input),
-    modelPreferences: (): Promise<ModelPreferencesResult> =>
-      ipcRenderer.invoke("presets:model-prefs-list"),
-    saveModelPreferences: (input: ModelPreferencesSaveInput): Promise<ModelPreferencesResult | null> =>
-      ipcRenderer.invoke("presets:model-prefs-save", input),
+    // Server-owned in canonical mode: wrap-target stubs only, never executed
+    // while the T3 bridge is active.
+    list: (): Promise<never> => Promise.reject(new Error("presets moved server-side")),
+    create: (): Promise<never> => Promise.reject(new Error("presets moved server-side")),
+    update: (): Promise<never> => Promise.reject(new Error("presets moved server-side")),
+    delete: (): Promise<never> => Promise.reject(new Error("presets moved server-side")),
+    nativeList: (): Promise<never> => Promise.reject(new Error("presets moved server-side")),
+    nativeConfig: (): Promise<never> => Promise.reject(new Error("presets moved server-side")),
+    modelPreferences: (): Promise<never> => Promise.reject(new Error("presets moved server-side")),
+    saveModelPreferences: (): Promise<never> => Promise.reject(new Error("presets moved server-side")),
   },
   avatars: {
     fetch: (input: AvatarFetchInput): Promise<AvatarFetchResult> =>
