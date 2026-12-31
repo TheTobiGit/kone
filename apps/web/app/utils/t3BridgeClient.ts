@@ -15,6 +15,9 @@ import type {
   KoneGithubApi,
   GitHubPullRequest,
   GitHubPullRequestDetail,
+  GitHubIssue,
+  GitHubIssueDetail,
+  GitHubIssueCreateResult,
   AgentUsageReport,
   QuotaCapableProvider,
   ModelDescriptor,
@@ -128,14 +131,24 @@ function emptyUsageReport(input: UsageReportInput): AgentUsageReport {
  * every failure — unresolved identity, stock server, host outage — falls back to the
  * legacy gh-CLI implementation the caller passes in. The fallback is a feature, not a
  * mask: the gh path is an independent working implementation of the same operations. */
-type GithubFallback = Pick<KoneGithubApi, "prs" | "prDetail" | "prComment"> | undefined;
+type GithubBridgedKeys =
+  | "prs"
+  | "prDetail"
+  | "prComment"
+  | "issues"
+  | "issuesEnabled"
+  | "issueDetail"
+  | "issueComment"
+  | "issueAction"
+  | "createIssue";
+type GithubFallback = Pick<KoneGithubApi, GithubBridgedKeys> | undefined;
 
 export function createT3GithubApi(
   fallback: GithubFallback,
   directBackend: T3KoneBackend | undefined,
   call: <T>(method: string, args: unknown[]) => Promise<T>,
   directOrDaemon: <T>(direct: () => Promise<T>, daemon: () => Promise<T>) => Promise<T>,
-): Pick<KoneGithubApi, "prs" | "prDetail" | "prComment"> {
+): Pick<KoneGithubApi, GithubBridgedKeys> {
   return {
     prs: async (dir, opts) => {
       const attempt = (): Promise<GitHubPullRequest[]> =>
@@ -173,6 +186,78 @@ export function createT3GithubApi(
           : call("github.prComment", [dir, num, body]);
       if (!fallback?.prComment) return attempt();
       return attempt().catch(() => fallback.prComment!(dir, num, body));
+    },
+    issues: async (dir, opts) => {
+      const attempt = (): Promise<GitHubIssue[]> =>
+        directBackend
+          ? directOrDaemon(
+              // SAFETY: koneBackend.issues maps canonical IssueListEntry rows into the
+              // exact kone GitHubIssue shape at the wire boundary.
+              async () => (await directBackend.issues(dir, opts)) as GitHubIssue[],
+              () => call("github.issues", [dir, opts]),
+            )
+          : call("github.issues", [dir, opts]);
+      if (!fallback?.issues) return attempt();
+      return attempt().catch(() => fallback.issues!(dir, opts));
+    },
+    issuesEnabled: async (dir) => {
+      const attempt = (): Promise<boolean> =>
+        directBackend
+          ? directOrDaemon(
+              () => directBackend.issuesEnabled(dir),
+              () => call("github.issuesEnabled", [dir]),
+            )
+          : call("github.issuesEnabled", [dir]);
+      if (!fallback?.issuesEnabled) return attempt();
+      return attempt().catch(() => fallback.issuesEnabled!(dir));
+    },
+    issueDetail: async (dir, num) => {
+      const attempt = (): Promise<GitHubIssueDetail | null> =>
+        directBackend
+          ? directOrDaemon(
+              // SAFETY: koneBackend.issueDetail maps the canonical detail payload into
+              // the exact kone GitHubIssueDetail shape at the wire boundary.
+              async () => (await directBackend.issueDetail(dir, num)) as GitHubIssueDetail | null,
+              () => call("github.issueDetail", [dir, num]),
+            )
+          : call("github.issueDetail", [dir, num]);
+      if (!fallback?.issueDetail) return attempt();
+      return attempt().catch(() => fallback.issueDetail!(dir, num));
+    },
+    issueComment: async (dir, num, body) => {
+      const attempt = (): Promise<void> =>
+        directBackend
+          ? directOrDaemon(
+              () => directBackend.issueComment(dir, num, body),
+              () => call("github.issueComment", [dir, num, body]),
+            )
+          : call("github.issueComment", [dir, num, body]);
+      if (!fallback?.issueComment) return attempt();
+      return attempt().catch(() => fallback.issueComment!(dir, num, body));
+    },
+    issueAction: async (dir, num, action, reason) => {
+      const attempt = (): Promise<void> =>
+        directBackend
+          ? directOrDaemon(
+              () => directBackend.issueAction(dir, num, action),
+              () => call("github.issueAction", [dir, num, action]),
+            )
+          : call("github.issueAction", [dir, num, action]);
+      if (!fallback?.issueAction) return attempt();
+      return attempt().catch(() => fallback.issueAction!(dir, num, action, reason));
+    },
+    createIssue: async (dir, opts) => {
+      const attempt = (): Promise<GitHubIssueCreateResult> =>
+        directBackend
+          ? directOrDaemon(
+              // SAFETY: koneBackend.createIssue maps the canonical create result into
+              // kone's number/url shape at the wire boundary.
+              async () => (await directBackend.createIssue(dir, opts)) as GitHubIssueCreateResult,
+              () => call("github.createIssue", [dir, opts]),
+            )
+          : call("github.createIssue", [dir, opts]);
+      if (!fallback?.createIssue) return attempt();
+      return attempt().catch(() => fallback.createIssue!(dir, opts));
     },
   };
 }

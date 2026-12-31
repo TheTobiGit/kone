@@ -2554,6 +2554,194 @@ export class T3KoneBackend {
     });
   }
 
+  /** Issue refs need tracker/host/scope beyond the project id; every list entry carries
+   * the full scope, so one listing primes the cache detail, comment, state and create
+   * calls draw from. GitHub is the only tracker kone's surface models. */
+  private issueScopeByProject = new Map<string, Wire>();
+
+  private async primeIssueScope(projectId: string): Promise<Wire | null> {
+    const cached = this.issueScopeByProject.get(projectId);
+    if (cached) return cached;
+    const probe = asObject(
+      await this.rpc.call("issues.list", { state: "all", projectId, limit: 1 }),
+    );
+    const first = asObject(asArray(probe.entries)[0]);
+    if (!text(first.scope)) {
+      // An empty listing still names its scopes when the project reads one.
+      const scopeRow = asObject(asArray(probe.scopes)[0]);
+      if (!text(scopeRow.scope)) return null;
+      const scope = {
+        projectId,
+        tracker: text(scopeRow.tracker),
+        host: text(scopeRow.host) || undefined,
+        scope: text(scopeRow.scope),
+      };
+      this.issueScopeByProject.set(projectId, scope);
+      return scope;
+    }
+    const scope = {
+      projectId,
+      tracker: text(first.tracker),
+      host: text(first.host) || undefined,
+      scope: text(first.scope),
+    };
+    this.issueScopeByProject.set(projectId, scope);
+    return scope;
+  }
+
+  private async issueRef(dir: string, num: number): Promise<Wire | null> {
+    try {
+      const projectId = await this.githubProjectId(dir);
+      const scope = await this.primeIssueScope(projectId);
+      if (!scope) return null;
+      return { ...scope, key: String(num) };
+    } catch {
+      return null;
+    }
+  }
+
+  private static mapIssueEntry(row: Wire): Wire {
+    const issue = asObject(row);
+    const state = asObject(issue.state);
+    const author = asObject(issue.author);
+    const person = (actor: Wire): Wire => {
+      const a = asObject(actor);
+      return {
+        login: text(a.login),
+        name: text(a.name) || null,
+        avatarUrl: text(a.avatarUrl) || null,
+      };
+    };
+    return {
+      number: Number(text(issue.key).replace(/^#/, "")) || 0,
+      title: text(issue.title),
+      url: text(issue.url),
+      state: text(state.category) === "closed" ? "closed" : "open",
+      stateReason: text(state.closeReason) || null,
+      author: text(author.login) ? person(author) : null,
+      createdAt: text(issue.createdAt),
+      relative: text(issue.updatedAt),
+      updatedAt: text(issue.updatedAt) || null,
+      updated: text(issue.updatedAt),
+      closedAt: text(issue.closedAt) || null,
+      labels: asArray(issue.labels).map((label) => {
+        const l = asObject(label);
+        return { name: text(l.name), color: text(l.color) || null };
+      }),
+      assignees: asArray(issue.assignees).map(person),
+      commentCount: typeof issue.commentCount === "number" ? issue.commentCount : 0,
+      // Canonical summaries carry no milestone or pin state; the legacy gh path
+      // remains the source for those rows until an additive enrichment exists.
+      milestone: null,
+      isPinned: false,
+    };
+  }
+
+  async issues(dir: string, opts?: Wire): Promise<Wire[]> {
+    let projectId: string;
+    try {
+      projectId = await this.githubProjectId(dir);
+    } catch {
+      throw new Error("canonical-issues-unavailable");
+    }
+    const result = asObject(
+      await this.rpc.call("issues.list", {
+        state: text(opts?.state) === "all" ? "all" : "open",
+        projectId,
+        limit: typeof opts?.limit === "number" ? opts.limit : 30,
+      }),
+    );
+    const rows = asArray(result.entries);
+    for (const row of rows) {
+      const entry = asObject(row);
+      if (text(entry.scope)) {
+        this.issueScopeByProject.set(projectId, {
+          projectId,
+          tracker: text(entry.tracker),
+          host: text(entry.host) || undefined,
+          scope: text(entry.scope),
+        });
+      }
+    }
+    return rows.map((row) => T3KoneBackend.mapIssueEntry(asObject(row)));
+  }
+
+  async issuesEnabled(dir: string): Promise<boolean> {
+    try {
+      const projectId = await this.githubProjectId(dir);
+      return (await this.primeIssueScope(projectId)) !== null;
+    } catch {
+      return false;
+    }
+  }
+
+  async issueDetail(dir: string, num: number): Promise<Wire | null> {
+    const ref = await this.issueRef(dir, num);
+    if (!ref) throw new Error("canonical-issues-unavailable");
+    const detail = asObject(await this.rpc.call("issues.detail", ref));
+    if (!detail || Object.keys(detail).length === 0) return null;
+    const base = T3KoneBackend.mapIssueEntry(detail);
+    return {
+      ...base,
+      body: text(detail.body),
+      comments: asArray(detail.comments).map((comment) => {
+        const c = asObject(comment);
+        const author = asObject(c.author);
+        return {
+          author: text(author.login)
+            ? { login: text(author.login), name: text(author.name) || null, avatarUrl: text(author.avatarUrl) || null }
+            : null,
+          body: text(c.body),
+          createdAt: text(c.createdAt),
+          url: text(c.url) || null,
+        };
+      }),
+      canTriage: true,
+    };
+  }
+
+  async issueComment(dir: string, num: number, body: string): Promise<void> {
+    const ref = await this.issueRef(dir, num);
+    if (!ref) throw new Error("canonical-issues-unavailable");
+    await this.rpc.call("issues.comment", { ...ref, body });
+  }
+
+  async issueAction(dir: string, num: number, action: string): Promise<void> {
+    const ref = await this.issueRef(dir, num);
+    if (!ref) throw new Error("canonical-issues-unavailable");
+    // Canonical setState names the target state; kone's close reasons (completed /
+    // not-planned) have no canonical input, so both close kinds land as closed.
+    await this.rpc.call("issues.setState", {
+      ...ref,
+      state: action === "reopen" ? "open" : "closed",
+    });
+  }
+
+  async createIssue(dir: string, opts: Wire): Promise<Wire> {
+    let projectId: string;
+    try {
+      projectId = await this.githubProjectId(dir);
+    } catch {
+      throw new Error("canonical-issues-unavailable");
+    }
+    const scope = await this.primeIssueScope(projectId);
+    if (!scope) throw new Error("canonical-issues-unavailable");
+    const input = asObject(opts);
+    const result = asObject(
+      await this.rpc.call("issues.create", {
+        ...scope,
+        title: text(input.title),
+        body: text(input.body),
+        labels: [],
+        assignees: [],
+      }),
+    );
+    return {
+      number: Number(text(result.key).replace(/^#/, "")) || null,
+      url: text(result.url),
+    };
+  }
+
   async previewTurnCheckpoint(threadId: string, turnId: string): Promise<Wire> {
     // kone turns are canonical runs one-to-one, so the turn id is the run id.
     // The additive kone.checkpoints module resolves the pre-turn snapshot and

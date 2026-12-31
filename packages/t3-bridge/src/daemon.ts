@@ -627,6 +627,18 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.prDetail(text(args[0]), Number(args[1]));
       case "github.prComment":
         return await this.prComment(text(args[0]), Number(args[1]), text(args[2]));
+      case "github.issues":
+        return await this.issues(text(args[0]), asObject(args[1]));
+      case "github.issuesEnabled":
+        return await this.issuesEnabled(text(args[0]));
+      case "github.issueDetail":
+        return await this.issueDetail(text(args[0]), Number(args[1]));
+      case "github.issueComment":
+        return await this.issueComment(text(args[0]), Number(args[1]), text(args[2]));
+      case "github.issueAction":
+        return await this.issueAction(text(args[0]), Number(args[1]), text(args[2]));
+      case "github.createIssue":
+        return await this.createIssue(text(args[0]), asObject(args[1]));
       case "agent.previewTurnCheckpoint":
         return await this.previewTurnCheckpoint(text(args[0]), text(args[1]));
       case "agent.revertTurnCheckpoint":
