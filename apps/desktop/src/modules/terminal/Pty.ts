@@ -10,7 +10,7 @@ import { existsSync } from "node:fs";
 
 import type * as NodePty from "node-pty";
 
-import { buildAgentEnv } from "@kone/agent-core/processEnv.js";
+import { buildAgentEnv } from "../../lib/processEnv.js";
 
 /** Env keys carrying the *host* terminal's identity, plus Electron/dev-server
  *  runtime vars. We inherit the user's full environment (PATH, toolchains) but
