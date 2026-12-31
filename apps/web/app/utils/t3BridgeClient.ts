@@ -1,8 +1,12 @@
 import { t3ProviderSurface } from "@kone/t3-client/providerSurface";
 import type {
   ApprovalDecision,
+  DirListing,
+  ProjectDirListing,
+  ProjectFileText,
   ChatAttachment,
   CompactThreadResult,
+  KoneFsApi,
   KoneAgentApi,
   KoneAgentHistoryApi,
   KoneAgentSkillsApi,
@@ -81,6 +85,7 @@ export type T3KoneAgentApiParts = {
   presetsOverrides: Partial<KonePresetsApi>;
   github: ReturnType<typeof createT3GithubApi>;
   git: ReturnType<typeof createT3GitApi>;
+  fs: ReturnType<typeof createT3FsApi>;
 };
 
 
@@ -944,6 +949,7 @@ export function createT3KoneAgentApiParts(
   presetsFallback?: KonePresetsApi,
   githubFallback?: Parameters<typeof createT3GithubApi>[0],
   gitFallback?: Parameters<typeof createT3GitApi>[0],
+  fsFallback?: KoneFsApi,
 ): T3KoneAgentApiParts {
   const listeners = new Set<(event: RuntimeEvent) => void>();
   let socket: WebSocket | undefined;
@@ -2262,6 +2268,7 @@ export function createT3KoneAgentApiParts(
   } as KoneAgentApi;
   const github = createT3GithubApi(githubFallback, directBackend, call, directOrDaemon);
   const git = createT3GitApi(gitFallback, directBackend, call, directOrDaemon);
+  const fs = createT3FsApi(fsFallback, directBackend, call, directOrDaemon);
 
   return {
     api,
@@ -2277,6 +2284,7 @@ export function createT3KoneAgentApiParts(
     presetsOverrides,
     github,
     git,
+    fs,
   };
 }
 
@@ -2285,4 +2293,141 @@ export function createT3KoneAgentApi(
   options: T3BridgeClientOptions,
 ): KoneAgentApi {
   return createT3KoneAgentApiParts(fallback, options).api;
+}
+
+
+/* Canonical T3 reads and writes project files server-side (projects.listEntries,
+ * projects.readFile, projects.writeFile) — the same machinery its own file
+ * viewer uses — so kone's Files tab and folder browser bridge mechanically.
+ * Gaps against the Electron implementation, both documented in the design doc:
+ * generic listDir rows always report repo: false (canonical entries carry no
+ * per-directory git fact and probing each row would be a status call per row),
+ * and binary detection costs a second read since canonical fails binary text
+ * reads rather than reporting the kind up front. */
+export function createT3FsApi(
+  fallback: KoneFsApi | undefined,
+  directBackend: T3KoneBackend | undefined,
+  call: <T>(method: string, args: unknown[]) => Promise<T>,
+  directOrDaemon: <T>(direct: () => Promise<T>, daemon: () => Promise<T>) => Promise<T>,
+): Pick<KoneFsApi, "listDir" | "listProjectDir" | "readProjectFile" | "writeProjectFile"> {
+  const basename = (path: string): string => path.replace(/\\/g, "/").replace(/\/+$/, "").split("/").filter(Boolean).pop() ?? path;
+  const parentOf = (path: string): string | null => {
+    const trimmed = path.replace(/\\/g, "/").replace(/\/+$/, "");
+    const index = trimmed.lastIndexOf("/");
+    if (index <= 0) return null;
+    return trimmed.slice(0, index);
+  };
+  const listEntries = async (cwd: string, directoryPath?: string): Promise<Wire> => {
+    const input: Wire = { cwd };
+    if (directoryPath) input.directoryPath = directoryPath;
+    if (directBackend) {
+      return await directOrDaemon(
+        () => directBackend.projectListEntries(input),
+        () => call("fs.listEntries", [input]),
+      );
+    }
+    return await call<Wire>("fs.listEntries", [input]);
+  };
+  const legacyOr = async <T>(attempt: () => Promise<T>, legacy: (() => Promise<T>) | undefined): Promise<T> => {
+    if (!legacy) return await attempt();
+    try {
+      return await attempt();
+    } catch {
+      return await legacy();
+    }
+  };
+  return {
+    listDir: async (dir) =>
+      await legacyOr(
+        async () => {
+          const result = await listEntries(dir);
+          const entries = Array.isArray(result.entries) ? result.entries : [];
+          const listing: DirListing = {
+            path: dir,
+            name: basename(dir),
+            parent: parentOf(dir),
+            repo: false,
+            entries: entries
+              .filter((entry: Wire) => entry?.kind === "directory")
+              .map((entry: Wire) => ({
+                name: basename(entry.path ?? ""),
+                path: entry.path ?? "",
+                repo: false,
+              })),
+          };
+          return listing;
+        },
+        fallback?.listDir ? () => fallback.listDir(dir) : undefined,
+      ),
+    listProjectDir: async (root, dir) =>
+      await legacyOr(
+        async () => {
+          const result = await listEntries(root, dir || undefined);
+          const entries = Array.isArray(result.entries) ? result.entries : [];
+          // SAFETY: canonical entry kinds are the file/directory literal pair the
+          // contract declares; the kone row kind renames directory to dir.
+          const listing: ProjectDirListing = {
+            dir,
+            entries: entries.map((entry: Wire) => ({
+              name: basename(entry.path ?? ""),
+              path: entry.path ?? "",
+              kind: entry.kind === "directory" ? ("dir" as const) : ("file" as const),
+            })),
+            truncated: result.truncated === true,
+          };
+          return listing;
+        },
+        fallback?.listProjectDir ? () => fallback.listProjectDir(root, dir) : undefined,
+      ),
+    readProjectFile: async (root, path) => {
+      const read = async (encoding?: string): Promise<Wire> => {
+        const input: Wire = { cwd: root, relativePath: path };
+        if (encoding) input.encoding = encoding;
+        if (directBackend) {
+          return await directOrDaemon(
+            () => directBackend.projectReadFile(input),
+            () => call("fs.readFile", [input]),
+          );
+        }
+        return await call<Wire>("fs.readFile", [input]);
+      };
+      const attempt = async (): Promise<ProjectFileText> => {
+        try {
+          const result = await read();
+          return {
+            text: result.contents ?? null,
+            binary: false,
+            truncated: result.truncated === true,
+            size: result.byteLength ?? 0,
+          };
+        } catch (error) {
+          // Canonical refuses binary bytes in a text read; a base64 retry proves
+          // the kind rather than guessing from the extension.
+          if (!(error instanceof Error) || !/binary/i.test(error.message)) throw error;
+          const encoded = await read("base64");
+          return {
+            text: null,
+            binary: true,
+            truncated: encoded.truncated === true,
+            size: encoded.byteLength ?? 0,
+          };
+        }
+      };
+      return await legacyOr(attempt, fallback?.readProjectFile ? () => fallback.readProjectFile(root, path) : undefined);
+    },
+    writeProjectFile: async (root, path, content) => {
+      const attempt = async (): Promise<void> => {
+        const input: Wire = { cwd: root, relativePath: path, contents: content };
+        if (directBackend) {
+          await directOrDaemon(
+            () => directBackend.projectWriteFile(input),
+            () => call("fs.writeFile", [input]),
+          );
+          return;
+        }
+        await call("fs.writeFile", [input]);
+      };
+      await legacyOr(attempt, fallback?.writeProjectFile ? () => fallback.writeProjectFile(root, path, content) : undefined);
+    },
+  };
 }

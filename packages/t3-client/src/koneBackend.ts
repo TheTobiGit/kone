@@ -3068,6 +3068,18 @@ export class T3KoneBackend {
     return result === null ? null : asObject(result);
   }
 
+  async projectListEntries(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("projects.listEntries", input));
+  }
+
+  async projectReadFile(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("projects.readFile", input));
+  }
+
+  async projectWriteFile(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("projects.writeFile", input));
+  }
+
   async serverConfig(): Promise<Wire> {
     return asObject(await this.rpc.call("server.getConfig", {}));
   }

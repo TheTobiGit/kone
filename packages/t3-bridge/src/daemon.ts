@@ -632,6 +632,12 @@ class KoneT3Backend extends T3KoneBackend {
       case "agent.providerSettings.patch":
         await this.providerSettingsPatch(text(args[0]), asObject(args[1]));
         return { ok: true };
+      case "fs.listEntries":
+        return await this.projectListEntries(asObject(args[0]));
+      case "fs.readFile":
+        return await this.projectReadFile(asObject(args[0]));
+      case "fs.writeFile":
+        return await this.projectWriteFile(asObject(args[0]));
       case "agent.providerConfig":
         return await this.serverConfig();
       case "agent.providerUpdate":
