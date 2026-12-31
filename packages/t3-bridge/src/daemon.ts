@@ -750,6 +750,8 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.gitClone(text(args[0]), text(args[1]));
       case "git.cancelClone":
         return await this.gitCancelClone();
+      case "git.create":
+        return await this.vcsCreateProject(asObject(args[0]) ?? {});
       case "agent.previewTurnCheckpoint":
         return await this.previewTurnCheckpoint(text(args[0]), text(args[1]));
       case "agent.revertTurnCheckpoint":

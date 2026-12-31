@@ -307,6 +307,7 @@ type GitBridgedKeys =
   | "clone"
   | "cancelClone"
   | "onCloneProgress"
+  | "create"
   | "watchStatus";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
@@ -317,7 +318,7 @@ export function createT3GitApi(
   directOrDaemon: <T>(direct: () => Promise<T>, daemon: () => Promise<T>) => Promise<T>,
 ): Pick<KoneGitApi, GitBridgedKeys> {
   const cloneProgressListeners = new Set<(p: { progress: number; stage: string }) => void>();
-  const cloneInFlight: { projectId: string | null } = { projectId: null };
+  const cloneInFlight = new Map<string, string>();
   const CLONE_STAGE_CAPTIONS: Record<string, string> = {
     connecting: "Connecting\u2026",
     counting: "Counting objects\u2026",
@@ -325,12 +326,13 @@ export function createT3GitApi(
     resolving: "Resolving deltas\u2026",
     checkout: "Checking out\u2026",
   };
-  const emitCloneProgress = (snapshot: Record<string, unknown>): void => {
-    const percent = typeof snapshot.percent === "number" ? snapshot.percent : 0;
-    const stageKey = typeof snapshot.stage === "string" ? snapshot.stage : "connecting";
+  const emitCloneProgress = (snapshot: Wire): void => {
+    // SAFETY: canonical projectClone snapshots carry percent/stage per the wire contracts.
+    const snap = snapshot as { percent?: number | null; stage?: string };
+    const percent = snap.percent ?? 0;
     const event = {
       progress: Math.max(0, Math.min(1, percent / 100)),
-      stage: CLONE_STAGE_CAPTIONS[stageKey] ?? "Cloning\u2026",
+      stage: CLONE_STAGE_CAPTIONS[snap.stage ?? "connecting"] ?? "Cloning\u2026",
     };
     for (const cb of cloneProgressListeners) cb(event);
   };
@@ -654,6 +656,27 @@ export function createT3GitApi(
     // Live invalidation is direct-only: callbacks cannot stream through the daemon's
     // request/response transport. Without a direct backend the legacy Electron fs
     // watcher (or the browser's no-op) keeps its current behavior unchanged.
+    create: async (opts) => {
+      // Remote publishing has no additive-module backing yet — it is the canonical
+      // publish flow's job. Until wired, a remote request keeps the legacy path.
+      if (opts.remote) {
+        if (fallback?.create) return await fallback.create(opts);
+        throw new Error("Creating a remote repository needs the desktop app for now");
+      }
+      return await route(
+        "git.create",
+        [opts],
+        directBackend
+          ? async () => {
+              // SAFETY: CreateProjectOptions matches the additive module's input shape by design.
+              const result = await directBackend.vcsCreateProject(opts as Wire);
+              // SAFETY: the additive module emits {root, name} per the contracts.
+              return result as Awaited<ReturnType<KoneGitApi["create"]>>;
+            }
+          : undefined,
+        fallback?.create ? () => fallback.create!(opts) : undefined,
+      );
+    },
     clone: async (url, dest) => {
       if (!directBackend) {
         // Daemon mode carries the wait but not the progress stream.
@@ -669,7 +692,7 @@ export function createT3GitApi(
       const tail = url.replace(/\/+$/, "").split("/").pop() ?? "repository";
       const title = tail.replace(/\.git$/, "") || "repository";
       const projectId = crypto.randomUUID();
-      cloneInFlight.projectId = projectId;
+      cloneInFlight.set("active", projectId);
       try {
         const snapshot = await directBackend.cloneAndWait(
           {
@@ -681,8 +704,10 @@ export function createT3GitApi(
           },
           (progress) => emitCloneProgress(progress),
         );
+        // SAFETY: canonical projectClone snapshots carry destinationPath per the contracts.
+        const snap = snapshot as { destinationPath?: string };
         return {
-          root: typeof snapshot.destinationPath === "string" ? snapshot.destinationPath : dest,
+          root: snap.destinationPath ?? dest,
           name: title,
         };
       } catch (error) {
@@ -694,12 +719,13 @@ export function createT3GitApi(
         }
         throw error;
       } finally {
-        cloneInFlight.projectId = null;
+        cloneInFlight.delete("active");
       }
     },
     cancelClone: async () => {
-      if (directBackend && cloneInFlight.projectId) {
-        await directBackend.projectCloneCancel(cloneInFlight.projectId).catch(() => {});
+      const activeClone = cloneInFlight.get("active");
+      if (directBackend && activeClone) {
+        await directBackend.projectCloneCancel(activeClone).catch(() => {});
         return;
       }
       if (fallback?.cancelClone) {

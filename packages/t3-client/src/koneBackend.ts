@@ -2962,6 +2962,10 @@ export class T3KoneBackend {
     return typeof result === "string" ? result : null;
   }
 
+  async vcsCreateProject(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsCreateProject", input));
+  }
+
   /** Canonical clone is project-centric: starting one creates the canonical project
    * and returns once cloning begins; completion and progress arrive over the
    * subscribeProjectClones snapshot stream. */
