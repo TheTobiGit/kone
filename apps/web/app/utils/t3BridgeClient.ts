@@ -1182,7 +1182,7 @@ export function createT3KoneAgentApiParts(
   const CANONICAL_PROVIDER_SETTINGS = new Set(["codex", "claudeAgent", "cursor", "opencode", "antigravity"]);
   let providerSettingsClock = 0;
 
-  const canonicalProviderSettingsRead = async (): Promise<Record<string, { binaryPath: string; homeDir: string; enabled: boolean }>> =>
+  const canonicalProviderSettingsRead = async (): Promise<Record<string, { binaryPath: string; homeDir: string; enabled: boolean; hiddenModels: string[] }>> =>
     directBackend
       ? await directOrDaemon(
           () => directBackend.providerSettingsRead(),
@@ -1225,6 +1225,7 @@ export function createT3KoneAgentApiParts(
     if ("binaryPath" in patch) canonical.binaryPath = patch.binaryPath ?? "";
     if ("homeDir" in patch) canonical.homeDir = patch.homeDir ?? "";
     if ("enabled" in patch) canonical.enabled = patch.enabled !== false;
+    if ("hiddenModels" in patch) canonical.hiddenModels = Array.isArray(patch.hiddenModels) ? [...patch.hiddenModels] : [];
     return canonical;
   };
 
@@ -1250,6 +1251,7 @@ export function createT3KoneAgentApiParts(
         delete rest.binaryPath;
         delete rest.homeDir;
         delete rest.enabled;
+        delete rest.hiddenModels;
       }
       const writes: Promise<unknown>[] = [writeCanonicalProviderSettings(provider, canonical)];
       if (Object.keys(rest).length > 0 && fallback?.patchSettings) writes.push(fallback.patchSettings(provider, rest));
@@ -1263,6 +1265,7 @@ export function createT3KoneAgentApiParts(
             binaryPath: config.binaryPath ?? "",
             homeDir: config.homeDir ?? "",
             enabled: config.enabled ?? true,
+            hiddenModels: Array.isArray(config.hiddenModels) ? [...config.hiddenModels] : [],
           }
         : {};
       const rest: ProviderConfig = { ...config };
@@ -1270,6 +1273,7 @@ export function createT3KoneAgentApiParts(
         delete rest.binaryPath;
         delete rest.homeDir;
         delete rest.enabled;
+        delete rest.hiddenModels;
       }
       const writes: Promise<unknown>[] = [writeCanonicalProviderSettings(provider, canonical)];
       if (fallback?.setSettings) writes.push(fallback.setSettings(provider, rest));

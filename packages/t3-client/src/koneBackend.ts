@@ -3465,10 +3465,10 @@ export class T3KoneBackend {
    *  instance envelope. Keyed by kone provider kind — which matches T3's driver
    *  kind for every shared provider. The replay remapping deliberately does not
    *  apply: devReplay is a test fixture, never the user's codex configuration. */
-  async providerSettingsRead(): Promise<Record<string, { binaryPath: string; homeDir: string; enabled: boolean }>> {
+  async providerSettingsRead(): Promise<Record<string, { binaryPath: string; homeDir: string; enabled: boolean; hiddenModels: string[] }>> {
     const settings = asObject(await this.rpc.call("server.getSettings", {}));
     const instances = asObject(settings.providerInstances);
-    const out: Record<string, { binaryPath: string; homeDir: string; enabled: boolean }> = {};
+    const out: Record<string, { binaryPath: string; homeDir: string; enabled: boolean; hiddenModels: string[] }> = {};
     for (const provider of ["codex", "claudeAgent", "cursor", "opencode", "antigravity"]) {
       const instance = asObject(instances[provider]);
       if (!text(instance.driver)) continue;
@@ -3476,10 +3476,12 @@ export class T3KoneBackend {
       // Canonical is authoritative for the trio in canonical mode: unset reads
       // as empty rather than falling through to the legacy store, because the
       // server — not the legacy store — decides what it launches.
+      const modelPrefs = asObject(asObject(settings.providerModelPreferences)[provider]);
       out[provider] = {
         binaryPath: text(config.binaryPath).trim(),
         homeDir: text(config.homePath).trim(),
         enabled: instance.enabled !== false && config.enabled !== false,
+        hiddenModels: asArray(modelPrefs.hiddenModels).map((entry) => text(entry)).filter((entry) => entry.length > 0),
       };
     }
     return out;
@@ -3515,8 +3517,21 @@ export class T3KoneBackend {
       instance.enabled = patch.enabled !== false;
       delete config.enabled;
     }
+    // hiddenModels lives in the server-wide providerModelPreferences record rather
+    // than the instance envelope. The patch replaces whole top-level keys, so the
+    // record is read-modify-written as a unit and sibling instances survive.
+    let settingsPatch: Wire = {};
+    if ("hiddenModels" in patch) {
+      const existingPrefs = asObject(settings.providerModelPreferences);
+      const nextPrefs: Wire = { ...existingPrefs };
+      const existingEntry = asObject(existingPrefs[provider]);
+      const hiddenModels = asArray(patch.hiddenModels).map((entry) => text(entry)).filter((entry) => entry.length > 0);
+      const modelOrder = asArray(existingEntry.modelOrder).map((entry) => text(entry));
+      nextPrefs[provider] = { hiddenModels, modelOrder };
+      settingsPatch = { providerModelPreferences: nextPrefs };
+    }
     await this.rpc.call("server.updateSettings", {
-      patch: {},
+      patch: settingsPatch,
       providerInstanceMutation: { operation: "upsert", instanceId: provider, instance },
     });
   }

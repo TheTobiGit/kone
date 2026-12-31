@@ -239,7 +239,7 @@ describe("createT3KoneAgentApiParts provider settings", () => {
   }
 
   test("merges canonical trio over the legacy store in snapshots", async () => {
-    const h = harness({ codex: { binaryPath: "/canonical/codex", homeDir: "/canon/home", enabled: false } });
+    const h = harness({ codex: { binaryPath: "/canonical/codex", homeDir: "/canon/home", enabled: false, hiddenModels: ["gpt-5-canon"] } });
     try {
       // SAFETY: the partial fallback double covers exactly the provider-settings
       // surface under test; the merge only reads those methods off it.
@@ -248,8 +248,10 @@ describe("createT3KoneAgentApiParts provider settings", () => {
       expect(snapshot.settings.codex?.binaryPath).toBe("/canonical/codex");
       expect(snapshot.settings.codex?.homeDir).toBe("/canon/home");
       expect(snapshot.settings.codex?.enabled).toBe(false);
+      // hiddenModels is canonical too: the server array shadows the legacy one.
+      expect(snapshot.settings.codex?.hiddenModels).toEqual(["gpt-5-canon"]);
       // kone-only fields merge through from the legacy store underneath.
-      expect(snapshot.settings.codex?.hiddenModels).toEqual(["gpt-5"]);
+      expect(snapshot.settings.codex?.showInPicker).toBe(true);
       // providers with no canonical instance keep their legacy values.
       expect(snapshot.settings.droid?.enabled).toBe(false);
     } finally {
@@ -262,9 +264,9 @@ describe("createT3KoneAgentApiParts provider settings", () => {
     try {
       // SAFETY: same partial-double reasoning as the merge test above.
       const parts = createT3KoneAgentApiParts(h.fallback as never, { url: "http://127.0.0.1:9", token: "test" });
-      await parts.api.patchSettings("codex", { binaryPath: "/new/codex", enabled: true, hiddenModels: ["x"] });
+      await parts.api.patchSettings("codex", { binaryPath: "/new/codex", enabled: true, hiddenModels: ["x"], showInPicker: false });
       const write = h.daemonCalls.find((call) => call.method === "agent.providerSettings.patch");
-      expect(write?.args).toEqual(["codex", { binaryPath: "/new/codex", enabled: true }]);
+      expect(write?.args).toEqual(["codex", { binaryPath: "/new/codex", enabled: true, hiddenModels: ["x"] }]);
       // only the kone-only remainder reaches the legacy store.
       expect(h.legacyCalls).toContain("patchSettings");
     } finally {
