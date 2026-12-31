@@ -3421,11 +3421,6 @@ export type KoneAgentApi = {
    *  window's. Ignore a snapshot whose revision is not newer. Returns an
    *  unsubscribe fn. */
   onSettingsChanged: (cb: (snapshot: ProviderSettingsSnapshot) => void) => () => void;
-  /** The provider's handoff history cap in tokens. */
-  getHandoffBudget: (provider: ProviderKind) => Promise<number>;
-  /** Set one provider's handoff history cap; merges and resolves to the
-   *  updated full map. */
-  setHandoffBudget: (provider: ProviderKind, cap: number) => Promise<ProviderSettingsMap>;
   /** How each provider's CLI is installed, and whether it's behind. Passing
    *  `checkLatest: false` keeps it entirely local (no registry call). */
   maintenance: (options?: {
