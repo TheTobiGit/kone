@@ -572,6 +572,8 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.attachmentPath(text(args[0]));
       case "agent.readVisualSource":
         return await this.readVisualSource(text(args[0]));
+      case "agent.visualDocumentUrl":
+        return await this.visualDocumentUrl(text(args[0]), text(args[1]));
       case "agent.showAttachmentInFolder":
         return await this.showAttachment(text(args[0]));
       case "roster.hydrate":

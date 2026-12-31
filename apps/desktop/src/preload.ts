@@ -173,6 +173,7 @@ const api = {
     getAttachmentPath: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
     showAttachmentInFolder: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
     readVisualSource: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    visualDocumentUrl: (): Promise<never> => Promise.reject(new Error("visuals moved server-side")),
     sendTurn: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
     compactThread: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
     createSideChat: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),

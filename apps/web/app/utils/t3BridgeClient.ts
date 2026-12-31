@@ -18,6 +18,23 @@ import type {
   KoneStudioApi,
   KonePresetsApi,
   KoneGithubApi,
+  KoneGitApi,
+  GitBranch,
+  GitBranchCompare,
+  GitCommit,
+  GitCommitDetail,
+  GitContributors,
+  GitFileContent,
+  GitFileDiff,
+  GitIdentity,
+  GitLogo,
+  GitReadme,
+  GitRemote,
+  GitRepoState,
+  GitRunStackedActionResult,
+  GitStashEntry,
+  GitStatus,
+  GitWorktree,
   GitHubPullRequest,
   GitHubPullRequestDetail,
   GitHubIssue,
@@ -1505,6 +1522,12 @@ export function createT3KoneAgentApiParts(
           () => call("agent.readVisualSource", [attachmentId]),
         )
       : (attachmentId) => call("agent.readVisualSource", [attachmentId]),
+    visualDocumentUrl: directBackend && options.serverUrl
+      ? (attachmentId, title) => directOrDaemon(
+          () => directBackend.visualDocumentUrl(attachmentId, title, options.serverUrl ?? ""),
+          () => call("agent.visualDocumentUrl", [attachmentId, title]),
+        )
+      : (attachmentId, title) => call("agent.visualDocumentUrl", [attachmentId, title]),
     inboxList: async (threadId) => {
       try {
         if (directBackend) {

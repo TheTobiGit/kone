@@ -1759,6 +1759,24 @@ export class T3KoneBackend {
     return relativeUrl ? new URL(relativeUrl, httpUrl).toString() : null;
   }
 
+  /** The inline document address of a canonical html_render visual: the frame
+   *  loads it straight from the server, sandboxed, the same way T3's own
+   *  clients draw one. */
+  async visualDocumentUrl(attachmentId: string, title: string, httpUrl = text(this.options.httpBaseUrl)): Promise<string | null> {
+    const safeName = title.replace(/[^a-z0-9_-]+/gi, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "visual";
+    const mint = await this.rpc.call("assets.createUrl", {
+      resource: {
+        _tag: "attachment",
+        attachmentId,
+        fileName: `${safeName}.html`,
+        mimeType: "text/html",
+        disposition: "inline",
+      },
+    });
+    const relativeUrl = text(mint.relativeUrl);
+    return relativeUrl ? new URL(relativeUrl, httpUrl).toString() : null;
+  }
+
   async readVisualSource(attachmentId: string, httpUrl = text(this.options.httpBaseUrl)): Promise<string | null> {
     const mint = await this.rpc.call("assets.createUrl", {
       resource: { _tag: "attachment", attachmentId, disposition: "attachment" },

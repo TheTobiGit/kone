@@ -3534,6 +3534,9 @@ export type KoneAgentApi = {
   /** A shown visual's HTML as the agent wrote it, or null when the id names
    *  no stored visual. */
   readVisualSource: (attachmentId: string) => Promise<string | null>;
+  /** A server-minted inline document URL for a canonical html_render visual —
+   *  the frame's src. Null where the server cannot serve it. */
+  visualDocumentUrl?: (attachmentId: string, title: string) => Promise<string | null>;
   /** Send a turn; resolves when accepted — output flows through onEvent. */
   sendTurn: (input: SendTurnInput) => Promise<TurnStartResult>;
   /** Trigger context compaction for a thread; resolves once the provider has

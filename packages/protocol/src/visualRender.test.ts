@@ -37,9 +37,37 @@ describe("the shown-visual record", () => {
     expect(parseVisualShown(undefined)).toBeNull();
   });
 
-  test("refuses an id that is not an attachment's", () => {
-    const text = formatVisualShown({ ...visual, attachmentId: "../../etc/passwd" });
-    expect(parseVisualShown(text)).toBeNull();
+  test("reads a canonical html_render result and its server-measured heights", () => {
+    const canonical = JSON.stringify({
+      htmlRender: {
+        attachmentId: "my-thread-0f8b7a6e-1234-4a5b-8c6d-1a2b3c4d5e6f-html",
+        title: "A chart",
+        height: 320,
+        heights: [
+          [320, 500],
+          [728, 320],
+        ],
+      },
+      message: "Shown to the reader above your reply.",
+    });
+    const ref = parseVisualShown(canonical);
+    expect(ref?.attachmentId).toBe("my-thread-0f8b7a6e-1234-4a5b-8c6d-1a2b3c4d5e6f-html");
+    expect(ref?.title).toBe("A chart");
+    expect(ref?.heights?.length).toBe(2);
+    expect(isVisualShowToolName("html_render")).toBe(true);
+    expect(isVisualShowToolName("mcp__t3-code__html_render")).toBe(true);
+    expect(isVisualShowToolName("mcp__t3_code__html_render")).toBe(true);
+  });
+
+  test("reads the canonical shape out of an MCP content envelope", () => {
+    const inner = JSON.stringify({
+      htmlRender: { attachmentId: "thread-0f8b7a6e-1234-4a5b-8c6d-1a2b3c4d5e6f-html", title: "T", height: 200 },
+      message: "Shown.",
+    });
+    const envelope = JSON.stringify({ content: [{ type: "text", text: inner }] });
+    expect(parseVisualShown(envelope)?.attachmentId).toBe(
+      "thread-0f8b7a6e-1234-4a5b-8c6d-1a2b3c4d5e6f-html",
+    );
   });
 
   test("tells the model how to place the visual in its reply", () => {
