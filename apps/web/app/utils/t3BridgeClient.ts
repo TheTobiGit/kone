@@ -816,25 +816,42 @@ export function createT3GitApi(
       return await attempt();
     },
     create: async (opts) => {
-      // Remote publishing has no additive-module backing yet — it is the canonical
-      // publish flow's job. Until wired, a remote request keeps the legacy path.
-      if (opts.remote) {
-        if (fallback?.create) return await fallback.create(opts);
-        throw new Error("Creating a remote repository needs the desktop app for now");
+      const publish = async (root: string): Promise<void> => {
+        if (!directBackend) throw new Error("Creating a remote repository needs a direct server connection");
+        // kone only ever published to GitHub; the canonical flow owns the rest.
+        await directBackend.publishRepository({
+          cwd: root,
+          provider: "github",
+          repository: opts.repoName?.trim() || opts.name,
+          visibility: opts.visibility === "public" ? "public" : "private",
+        });
+      };
+      const attempt = async (): Promise<Awaited<ReturnType<KoneGitApi["create"]>>> => {
+        const result = directBackend
+          ? await directOrDaemon(
+              async () => {
+                // SAFETY: CreateProjectOptions matches the additive module's input shape by design.
+                const created = await directBackend.vcsCreateProject(opts as Wire);
+                if (opts.remote) {
+                  // SAFETY: the additive module emits {root, name} per the contracts.
+                  const createdProject = created as { root: string };
+                  await publish(createdProject.root);
+                }
+                return created;
+              },
+              () => call<Wire>("git.create", [opts]),
+            )
+          : await call<Wire>("git.create", [opts]);
+        // SAFETY: the additive module emits {root, name} per the contracts.
+        return result as Awaited<ReturnType<KoneGitApi["create"]>>;
+      };
+      if (fallback?.create) {
+        // A remote request with no direct backend keeps the legacy gh path: the
+        // daemon cannot reach the canonical publish flow.
+        if (opts.remote && !directBackend) return await fallback.create(opts);
+        return await attempt().catch(() => fallback.create!(opts));
       }
-      return await route(
-        "git.create",
-        [opts],
-        directBackend
-          ? async () => {
-              // SAFETY: CreateProjectOptions matches the additive module's input shape by design.
-              const result = await directBackend.vcsCreateProject(opts as Wire);
-              // SAFETY: the additive module emits {root, name} per the contracts.
-              return result as Awaited<ReturnType<KoneGitApi["create"]>>;
-            }
-          : undefined,
-        fallback?.create ? () => fallback.create!(opts) : undefined,
-      );
+      return await attempt();
     },
     clone: async (url, dest) => {
       if (!directBackend) {
