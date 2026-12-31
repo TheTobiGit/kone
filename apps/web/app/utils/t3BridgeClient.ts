@@ -2147,6 +2147,55 @@ export function createT3KoneAgentApiParts(
       if (fallback?.importLegacySettings) await fallback.importLegacySettings(legacyImport);
       return await mergedProviderSnapshot();
     },
+    /* Canonical owns probing: server.refreshProviders is the manual trigger and
+     * its refreshModels flag forces model rediscovery. After the refresh the
+     * fresh config snapshot re-reads through the same converter the daemon uses,
+     * so direct and daemon modes agree on the shape. */
+    refreshModels: async (provider: ProviderKind): Promise<{ provider: ProviderKind; models: ModelDescriptor[]; error?: string }> => {
+      const refreshInput = { instanceId: provider, refreshModels: true, fresh: true };
+      try {
+        if (directBackend) {
+          await directOrDaemon(
+            () => directBackend.serverRefreshProviders(refreshInput),
+            () => call("agent.refreshProviders", [refreshInput]),
+          );
+        } else {
+          await call("agent.refreshProviders", [refreshInput]);
+        }
+      } catch (error) {
+        return { provider, models: [], error: error instanceof Error ? error.message : String(error) };
+      }
+      const config = directBackend
+        ? await directOrDaemon(
+            () => directBackend.serverConfig(),
+            () => call("agent.providerConfig", []),
+          )
+        : await call<Wire>("agent.providerConfig", []);
+      const surface = t3ProviderSurface(config, options.replayAsCodex === true);
+      return { provider, models: surface.models[provider] ?? [] };
+    },
+    checkProvider: async (provider: ProviderKind): Promise<ProviderStatus> => {
+      const refreshInput = { instanceId: provider, fresh: true };
+      if (directBackend) {
+        await directOrDaemon(
+          () => directBackend.serverRefreshProviders(refreshInput),
+          () => call("agent.refreshProviders", [refreshInput]),
+        );
+      } else {
+        await call("agent.refreshProviders", [refreshInput]);
+      }
+      const config = directBackend
+        ? await directOrDaemon(
+            () => directBackend.serverConfig(),
+            () => call("agent.providerConfig", []),
+          )
+        : await call<Wire>("agent.providerConfig", []);
+      const surface = t3ProviderSurface(config, options.replayAsCodex === true);
+      const row = surface.statuses.find((status) => status.provider === provider);
+      if (!row) throw new Error(`Provider ${provider} is not available on this server`);
+      // SAFETY: t3ProviderSurface emits kone ProviderStatus rows for this contract.
+      return row as ProviderStatus;
+    },
     onSettingsChanged: (cb: (snapshot: ProviderSettingsSnapshot) => void): (() => void) => {
       if (!fallback?.onSettingsChanged) return () => {};
       return fallback.onSettingsChanged(() => {

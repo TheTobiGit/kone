@@ -3080,6 +3080,10 @@ export class T3KoneBackend {
     return asObject(await this.rpc.call("projects.writeFile", input));
   }
 
+  async serverRefreshProviders(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("server.refreshProviders", input));
+  }
+
   async serverConfig(): Promise<Wire> {
     return asObject(await this.rpc.call("server.getConfig", {}));
   }
