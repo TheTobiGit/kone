@@ -2911,6 +2911,38 @@ export class T3KoneBackend {
     return asObject(await this.rpc.call("kone.vcsStashDrop", { cwd: this.vcsCwd(dir), index }));
   }
 
+  async vcsCheckout(dir: string, ref: string): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsCheckout", { cwd: this.vcsCwd(dir), ref }));
+  }
+
+  async vcsPull(dir: string, opts?: Wire): Promise<Wire> {
+    return asObject(
+      await this.rpc.call("kone.vcsPull", {
+        cwd: this.vcsCwd(dir),
+        remote: text(opts?.remote) || undefined,
+        branch: text(opts?.branch) || undefined,
+        rebase: opts?.rebase === true,
+      }),
+    );
+  }
+
+  async vcsFetch(dir: string, remote?: string): Promise<Wire> {
+    return asObject(
+      await this.rpc.call("kone.vcsFetch", { cwd: this.vcsCwd(dir), remote: remote || undefined }),
+    );
+  }
+
+  async vcsCreateBranch(dir: string, name: string, opts?: Wire): Promise<Wire> {
+    return asObject(
+      await this.rpc.call("kone.vcsCreateBranch", {
+        cwd: this.vcsCwd(dir),
+        name,
+        from: text(opts?.from) || undefined,
+        checkout: opts?.checkout === true,
+      }),
+    );
+  }
+
   /** Live status invalidation rides the canonical broadcaster as a trigger: the thin
    * stream payload is deliberately omitted and any stream event re-reads the rich
    * kone.vcsStatus surface, debounced so a burst of fs events costs one read. */

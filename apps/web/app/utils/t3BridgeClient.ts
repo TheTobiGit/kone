@@ -297,6 +297,10 @@ type GitBridgedKeys =
   | "stashPush"
   | "stashApply"
   | "stashDrop"
+  | "checkout"
+  | "pull"
+  | "fetch"
+  | "createBranch"
   | "watchStatus";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
@@ -569,6 +573,34 @@ export function createT3GitApi(
         [dir, index],
         directBackend ? () => directBackend.vcsStashDrop(dir, index) : undefined,
         fallback?.stashDrop ? () => fallback.stashDrop!(dir, index) : undefined,
+      ),
+    checkout: async (dir, branch) =>
+      mutation(
+        "git.checkout",
+        [dir, branch],
+        directBackend ? () => directBackend.vcsCheckout(dir, branch) : undefined,
+        fallback?.checkout ? () => fallback.checkout!(dir, branch) : undefined,
+      ),
+    pull: async (dir, opts) =>
+      mutation(
+        "git.pull",
+        [dir, opts],
+        directBackend ? () => directBackend.vcsPull(dir, opts) : undefined,
+        fallback?.pull ? () => fallback.pull!(dir, opts) : undefined,
+      ),
+    fetch: async (dir, remote) =>
+      mutation(
+        "git.fetch",
+        [dir, remote],
+        directBackend ? () => directBackend.vcsFetch(dir, remote) : undefined,
+        fallback?.fetch ? () => fallback.fetch!(dir, remote) : undefined,
+      ),
+    createBranch: async (dir, name, opts) =>
+      mutation(
+        "git.createBranch",
+        [dir, name, opts],
+        directBackend ? () => directBackend.vcsCreateBranch(dir, name, opts) : undefined,
+        fallback?.createBranch ? () => fallback.createBranch!(dir, name, opts) : undefined,
       ),
     // Live invalidation is direct-only: callbacks cannot stream through the daemon's
     // request/response transport. Without a direct backend the legacy Electron fs

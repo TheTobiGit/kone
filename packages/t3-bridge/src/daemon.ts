@@ -695,6 +695,14 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.vcsStashApply(text(args[0]), typeof args[1] === "number" ? args[1] : 0, asObject(args[2])?.pop === true);
       case "git.stashDrop":
         return await this.vcsStashDrop(text(args[0]), typeof args[1] === "number" ? args[1] : 0);
+      case "git.checkout":
+        return await this.vcsCheckout(text(args[0]), text(args[1]));
+      case "git.pull":
+        return await this.vcsPull(text(args[0]), asObject(args[1]));
+      case "git.fetch":
+        return await this.vcsFetch(text(args[0]), text(args[1]) || undefined);
+      case "git.createBranch":
+        return await this.vcsCreateBranch(text(args[0]), text(args[1]), asObject(args[2]));
       case "agent.previewTurnCheckpoint":
         return await this.previewTurnCheckpoint(text(args[0]), text(args[1]));
       case "agent.revertTurnCheckpoint":
