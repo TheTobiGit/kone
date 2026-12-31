@@ -202,7 +202,7 @@ describe("browserPresetFallback", () => {
 });
 
 describe("createT3KoneAgentApiParts provider settings", () => {
-  function harness(canonicalRead: Record<string, { binaryPath: string; homeDir: string; enabled: boolean }>) {
+  function harness(canonicalRead: Record<string, { binaryPath: string; homeDir: string; enabled: boolean; hiddenModels?: string[]; env?: { name: string; value: string }[] }>) {
     const daemonCalls: { method: string; args: unknown[] }[] = [];
     const legacyCalls: string[] = [];
     const originalFetch = globalThis.fetch;
@@ -239,7 +239,7 @@ describe("createT3KoneAgentApiParts provider settings", () => {
   }
 
   test("merges canonical trio over the legacy store in snapshots", async () => {
-    const h = harness({ codex: { binaryPath: "/canonical/codex", homeDir: "/canon/home", enabled: false, hiddenModels: ["gpt-5-canon"] } });
+    const h = harness({ codex: { binaryPath: "/canonical/codex", homeDir: "/canon/home", enabled: false, hiddenModels: ["gpt-5-canon"], env: [] } });
     try {
       // SAFETY: the partial fallback double covers exactly the provider-settings
       // surface under test; the merge only reads those methods off it.

@@ -1182,7 +1182,7 @@ export function createT3KoneAgentApiParts(
   const CANONICAL_PROVIDER_SETTINGS = new Set(["codex", "claudeAgent", "cursor", "opencode", "antigravity"]);
   let providerSettingsClock = 0;
 
-  const canonicalProviderSettingsRead = async (): Promise<Record<string, { binaryPath: string; homeDir: string; enabled: boolean; hiddenModels: string[] }>> =>
+  const canonicalProviderSettingsRead = async (): Promise<Record<string, { binaryPath: string; homeDir: string; enabled: boolean; hiddenModels: string[]; env: { name: string; value: string }[] }>> =>
     directBackend
       ? await directOrDaemon(
           () => directBackend.providerSettingsRead(),
@@ -1207,7 +1207,21 @@ export function createT3KoneAgentApiParts(
       // SAFETY: the canonical read is keyed by the provider kinds the backend
       // itself enumerates, so every key is a valid ProviderKind.
       const key = provider as ProviderKind;
-      settings[key] = { ...(settings[key] ?? {}), ...entry };
+      const base = settings[key] ?? {};
+      const merged = { ...base, ...entry };
+      // env is the exception to canonical-shadows-legacy: entries carry user data
+      // in both stores, so they union by name with canonical winning conflicts
+      // rather than the legacy half silently vanishing underneath an empty list.
+      const legacyEnv = Array.isArray(base.env) ? base.env : [];
+      // A stale daemon from before env bridging omits the key entirely; the union
+      // then degrades to the legacy list rather than crashing the merge.
+      const canonicalEnv = Array.isArray(entry.env) ? entry.env : [];
+      const canonicalNames = new Set(canonicalEnv.map((variable) => variable.name));
+      merged.env = [
+        ...canonicalEnv,
+        ...legacyEnv.filter((variable) => variable && !canonicalNames.has(variable.name)),
+      ];
+      settings[key] = merged;
     }
     const snapshot: ProviderSettingsSnapshot = {
       revision: providerSettingsClock,
@@ -1226,6 +1240,11 @@ export function createT3KoneAgentApiParts(
     if ("homeDir" in patch) canonical.homeDir = patch.homeDir ?? "";
     if ("enabled" in patch) canonical.enabled = patch.enabled !== false;
     if ("hiddenModels" in patch) canonical.hiddenModels = Array.isArray(patch.hiddenModels) ? [...patch.hiddenModels] : [];
+    if ("env" in patch && Array.isArray(patch.env)) {
+      canonical.env = patch.env
+        .filter((variable) => variable && variable.secret !== true)
+        .map((variable) => ({ name: variable.name, value: variable.value }));
+    }
     return canonical;
   };
 
@@ -1252,6 +1271,12 @@ export function createT3KoneAgentApiParts(
         delete rest.homeDir;
         delete rest.enabled;
         delete rest.hiddenModels;
+        // Only secret-flagged env entries stay legacy: they store just a name the
+        // shell inherits, a concept canonical servers do not carry. Non-secret
+        // entries already crossed over. No secret entries means no legacy write.
+        const secretEnv = Array.isArray(patch.env) ? patch.env.filter((variable) => variable?.secret === true) : [];
+        if (secretEnv.length > 0) rest.env = secretEnv;
+        else delete rest.env;
       }
       const writes: Promise<unknown>[] = [writeCanonicalProviderSettings(provider, canonical)];
       if (Object.keys(rest).length > 0 && fallback?.patchSettings) writes.push(fallback.patchSettings(provider, rest));
@@ -1266,6 +1291,11 @@ export function createT3KoneAgentApiParts(
             homeDir: config.homeDir ?? "",
             enabled: config.enabled ?? true,
             hiddenModels: Array.isArray(config.hiddenModels) ? [...config.hiddenModels] : [],
+            env: Array.isArray(config.env)
+              ? config.env
+                  .filter((variable) => variable && variable.secret !== true)
+                  .map((variable) => ({ name: variable.name, value: variable.value }))
+              : [],
           }
         : {};
       const rest: ProviderConfig = { ...config };
@@ -1274,6 +1304,9 @@ export function createT3KoneAgentApiParts(
         delete rest.homeDir;
         delete rest.enabled;
         delete rest.hiddenModels;
+        const secretEnv = Array.isArray(config.env) ? config.env.filter((variable) => variable?.secret === true) : [];
+        if (secretEnv.length > 0) rest.env = secretEnv;
+        else delete rest.env;
       }
       const writes: Promise<unknown>[] = [writeCanonicalProviderSettings(provider, canonical)];
       if (fallback?.setSettings) writes.push(fallback.setSettings(provider, rest));

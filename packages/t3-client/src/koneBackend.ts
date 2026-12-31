@@ -3465,10 +3465,10 @@ export class T3KoneBackend {
    *  instance envelope. Keyed by kone provider kind — which matches T3's driver
    *  kind for every shared provider. The replay remapping deliberately does not
    *  apply: devReplay is a test fixture, never the user's codex configuration. */
-  async providerSettingsRead(): Promise<Record<string, { binaryPath: string; homeDir: string; enabled: boolean; hiddenModels: string[] }>> {
+  async providerSettingsRead(): Promise<Record<string, { binaryPath: string; homeDir: string; enabled: boolean; hiddenModels: string[]; env: { name: string; value: string }[] }>> {
     const settings = asObject(await this.rpc.call("server.getSettings", {}));
     const instances = asObject(settings.providerInstances);
-    const out: Record<string, { binaryPath: string; homeDir: string; enabled: boolean; hiddenModels: string[] }> = {};
+    const out: Record<string, { binaryPath: string; homeDir: string; enabled: boolean; hiddenModels: string[]; env: { name: string; value: string }[] }> = {};
     for (const provider of ["codex", "claudeAgent", "cursor", "opencode", "antigravity"]) {
       const instance = asObject(instances[provider]);
       if (!text(instance.driver)) continue;
@@ -3482,6 +3482,15 @@ export class T3KoneBackend {
         homeDir: text(config.homePath).trim(),
         enabled: instance.enabled !== false && config.enabled !== false,
         hiddenModels: asArray(modelPrefs.hiddenModels).map((entry) => text(entry)).filter((entry) => entry.length > 0),
+        env: asArray(instance.environment)
+          .map((variable) => {
+            const row = asObject(variable);
+            if (row.secret !== undefined && row.secret !== null) return null;
+            const name = text(row.name);
+            const value = text(row.value);
+            return name ? { name, value } : null;
+          })
+          .filter((variable) => variable !== null),
       };
     }
     return out;
@@ -3513,6 +3522,23 @@ export class T3KoneBackend {
       driver: text(existing.driver) || provider,
       config,
     };
+    if ("env" in patch) {
+      // Entries backed by a secret reference encode an empty value beside the
+      // reference; kone cannot read those values, so they survive the replace.
+      const preserved = asArray(existing.environment).filter((variable) => {
+        const row = asObject(variable);
+        return text(row.name) && row.secret !== undefined && row.secret !== null;
+      });
+      const written = asArray(patch.env)
+        .map((entry) => {
+          const row = asObject(entry);
+          const name = text(row.name).trim();
+          const value = text(row.value);
+          return name ? { name, value, sensitive: false } : null;
+        })
+        .filter((entry) => entry !== null);
+      instance.environment = [...preserved, ...written];
+    }
     if ("enabled" in patch) {
       instance.enabled = patch.enabled !== false;
       delete config.enabled;
