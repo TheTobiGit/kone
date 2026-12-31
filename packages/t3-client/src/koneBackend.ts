@@ -2436,6 +2436,124 @@ export class T3KoneBackend {
       });
   }
 
+  /** Resolves the canonical pull-request ref for a kone working directory: project plus
+   * the host `owner/name` the canonical RPCs key on. Null when the project's repository
+   * identity has not resolved or carries no owner — callers fall back to the legacy path. */
+  /** Canonical pull-request RPCs key everything by projectId; detail/comment refs also
+   * want the host repository slug, which any list entry for the project carries — the
+   * server resolves the repository itself from the project's enrichment, so the client
+   * never needs repositoryIdentity. */
+  private githubRepositoryByProject = new Map<string, string>();
+
+  private async githubProjectId(dir: string): Promise<string> {
+    const projectPath = this.t3ProjectPath(dir);
+    const project = this.projectsByRoot.get(projectPath) ?? (await this.ensureProject(dir));
+    return text(project.id);
+  }
+
+  private async githubRepoRef(dir: string): Promise<Wire | null> {
+    try {
+      const projectId = await this.githubProjectId(dir);
+      let repository = this.githubRepositoryByProject.get(projectId);
+      if (!repository) {
+        const probe = asObject(
+          await this.rpc.call("pullRequests.list", { state: "all", projectId, limit: 1 }),
+        );
+        const first = asObject(asArray(probe.entries)[0]);
+        repository = text(first.repository) || undefined;
+        if (repository) this.githubRepositoryByProject.set(projectId, repository);
+      }
+      if (!repository) return null;
+      return { projectId, repository };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Canonical state enum matches kone's, except kone folds merged into closed at the
+   * list level: canonical rows carry state merged directly, which kone renders as-is. */
+  async prs(dir: string, opts?: Wire): Promise<Wire[]> {
+    let projectId: string;
+    try {
+      projectId = await this.githubProjectId(dir);
+    } catch {
+      throw new Error("canonical-pr-unavailable");
+    }
+    const result = asObject(
+      await this.rpc.call("pullRequests.list", {
+        state: text(opts?.state) === "all" ? "all" : "open",
+        projectId,
+        limit: typeof opts?.limit === "number" ? opts.limit : 30,
+      }),
+    );
+    const rows = asArray(result.entries);
+    for (const row of rows) {
+      const repository = text(asObject(row).repository);
+      if (repository) this.githubRepositoryByProject.set(projectId, repository);
+    }
+    return rows.map((row) => {
+      const pr = asObject(row);
+      const author = asObject(pr.author);
+      return {
+        number: pr.number,
+        title: text(pr.title),
+        state: text(pr.state),
+        isDraft: pr.isDraft === true,
+        author: text(author.login) || text(author.name),
+        branch: text(pr.headBranch),
+        base: text(pr.baseBranch),
+        url: text(pr.url),
+        createdAt: text(pr.createdAt) || text(pr.updatedAt),
+        relative: text(pr.updatedAt),
+        additions: typeof pr.additions === "number" ? pr.additions : 0,
+        deletions: typeof pr.deletions === "number" ? pr.deletions : 0,
+        checks: text(pr.checksState) || "none",
+        reviewDecision: pr.reviewDecision ?? null,
+      };
+    });
+  }
+
+  async prDetail(dir: string, num: number): Promise<Wire | null> {
+    const ref = await this.githubRepoRef(dir);
+    if (!ref) throw new Error("canonical-pr-unavailable");
+    const detail = asObject(
+      await this.rpc.call("pullRequests.detail", {
+        projectId: ref.projectId,
+        repository: ref.repository,
+        number: num,
+      }),
+    );
+    if (!detail || Object.keys(detail).length === 0) return null;
+    const author = asObject(detail.author);
+    return {
+      number: detail.number,
+      title: text(detail.title),
+      body: text(detail.body),
+      state: text(detail.state),
+      isDraft: detail.isDraft === true,
+      author: text(author.login) || text(author.name),
+      branch: text(detail.headBranch),
+      base: text(detail.baseBranch),
+      url: text(detail.url),
+      additions: typeof detail.additions === "number" ? detail.additions : 0,
+      deletions: typeof detail.deletions === "number" ? detail.deletions : 0,
+      checks: text(detail.checksState) || "none",
+      reviewDecision: detail.reviewDecision ?? null,
+      raw: detail,
+    };
+  }
+
+  async prComment(dir: string, num: number, body: string): Promise<void> {
+    const ref = await this.githubRepoRef(dir);
+    if (!ref) throw new Error("canonical-pr-unavailable");
+    await this.rpc.call("pullRequests.comment", {
+      projectId: ref.projectId,
+      repository: ref.repository,
+      number: num,
+      body,
+    });
+  }
+
   async previewTurnCheckpoint(threadId: string, turnId: string): Promise<Wire> {
     // kone turns are canonical runs one-to-one, so the turn id is the run id.
     // The additive kone.checkpoints module resolves the pre-turn snapshot and

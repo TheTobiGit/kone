@@ -12,6 +12,9 @@ import type {
   KoneScratchpadApi,
   KoneStudioApi,
   KonePresetsApi,
+  KoneGithubApi,
+  GitHubPullRequest,
+  GitHubPullRequestDetail,
   AgentUsageReport,
   QuotaCapableProvider,
   ModelDescriptor,
@@ -70,6 +73,7 @@ export type T3KoneAgentApiParts = {
   studioOverrides: Partial<KoneStudioApi>;
   presets: KonePresetsApi;
   presetsOverrides: Partial<KonePresetsApi>;
+  github: ReturnType<typeof createT3GithubApi>;
 };
 
 
@@ -119,6 +123,60 @@ function emptyUsageReport(input: UsageReportInput): AgentUsageReport {
   };
 }
 
+/** Canonical-first GitHub surface: pull-request reads, detail and comments ride the
+ * server's hosting integration when the project's repository identity resolves, and
+ * every failure — unresolved identity, stock server, host outage — falls back to the
+ * legacy gh-CLI implementation the caller passes in. The fallback is a feature, not a
+ * mask: the gh path is an independent working implementation of the same operations. */
+type GithubFallback = Pick<KoneGithubApi, "prs" | "prDetail" | "prComment"> | undefined;
+
+export function createT3GithubApi(
+  fallback: GithubFallback,
+  directBackend: T3KoneBackend | undefined,
+  call: <T>(method: string, args: unknown[]) => Promise<T>,
+  directOrDaemon: <T>(direct: () => Promise<T>, daemon: () => Promise<T>) => Promise<T>,
+): Pick<KoneGithubApi, "prs" | "prDetail" | "prComment"> {
+  return {
+    prs: async (dir, opts) => {
+      const attempt = (): Promise<GitHubPullRequest[]> =>
+        directBackend
+          ? directOrDaemon(
+              // SAFETY: koneBackend.prs maps canonical PullRequestSummary rows into the
+              // exact kone GitHubPullRequest shape at the wire boundary.
+              async () => (await directBackend.prs(dir, opts)) as GitHubPullRequest[],
+              () => call("github.prs", [dir, opts]),
+            )
+          : call("github.prs", [dir, opts]);
+      if (!fallback?.prs) return attempt();
+      return attempt().catch(() => fallback.prs!(dir, opts));
+    },
+    prDetail: async (dir, num, section) => {
+      const attempt = (): Promise<GitHubPullRequestDetail | null> =>
+        directBackend
+          ? directOrDaemon(
+              // SAFETY: koneBackend.prDetail maps the canonical detail payload into the
+              // exact kone GitHubPullRequestDetail shape at the wire boundary.
+              async () => (await directBackend.prDetail(dir, num)) as GitHubPullRequestDetail | null,
+              () => call("github.prDetail", [dir, num, section]),
+            )
+          : call("github.prDetail", [dir, num, section]);
+      if (!fallback?.prDetail) return attempt();
+      return attempt().catch(() => fallback.prDetail!(dir, num, section));
+    },
+    prComment: async (dir, num, body) => {
+      const attempt = (): Promise<void> =>
+        directBackend
+          ? directOrDaemon(
+              () => directBackend.prComment(dir, num, body),
+              () => call("github.prComment", [dir, num, body]),
+            )
+          : call("github.prComment", [dir, num, body]);
+      if (!fallback?.prComment) return attempt();
+      return attempt().catch(() => fallback.prComment!(dir, num, body));
+    },
+  };
+}
+
 export function createT3KoneAgentApiParts(
   fallback: KoneAgentApi | undefined,
   options: T3BridgeClientOptions,
@@ -126,6 +184,7 @@ export function createT3KoneAgentApiParts(
   scratchpadFallback?: KoneScratchpadApi,
   studioFallback?: KoneStudioApi,
   presetsFallback?: KonePresetsApi,
+  githubFallback?: Parameters<typeof createT3GithubApi>[0],
 ): T3KoneAgentApiParts {
   const listeners = new Set<(event: RuntimeEvent) => void>();
   let socket: WebSocket | undefined;
@@ -1342,6 +1401,8 @@ export function createT3KoneAgentApiParts(
     quota,
     usage,
   } as KoneAgentApi;
+  const github = createT3GithubApi(githubFallback, directBackend, call, directOrDaemon);
+
   return {
     api,
     overrides,
@@ -1354,6 +1415,7 @@ export function createT3KoneAgentApiParts(
     studioOverrides,
     presets,
     presetsOverrides,
+    github,
   };
 }
 
