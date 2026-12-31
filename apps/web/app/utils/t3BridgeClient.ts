@@ -317,6 +317,7 @@ type GitBridgedKeys =
   | "worktreeAdd"
   | "worktreeRemove"
   | "worktreePrune"
+  | "files"
   | "watchStatus";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
@@ -693,6 +694,13 @@ export function createT3GitApi(
         actionProgressListeners.delete(cb);
       };
     },
+    files: async (dir, query) =>
+      route(
+        "git.files",
+        [dir, query ?? ""],
+        directBackend ? async () => await directBackend.vcsFiles(dir, query ?? "") : undefined,
+        fallback?.files ? () => fallback.files!(dir, query) : undefined,
+      ),
     worktrees: async (dir) =>
       route(
         "git.worktrees",

@@ -754,6 +754,8 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.gitCancelClone();
       case "git.create":
         return await this.vcsCreateProject(asObject(args[0]) ?? {});
+      case "git.files":
+        return await this.vcsFiles(text(args[0]), text(args[1]));
       case "git.worktrees":
         return await this.vcsWorktrees(text(args[0]));
       case "git.worktreeAdd":

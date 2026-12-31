@@ -3037,6 +3037,11 @@ export class T3KoneBackend {
     });
   }
 
+  async vcsFiles(dir: string, query: string): Promise<Wire[]> {
+    const result = await this.rpc.call("kone.vcsFiles", { cwd: this.vcsCwd(dir), query });
+    return Array.isArray(result) ? (result as Wire[]) : [];
+  }
+
   async vcsWorktrees(dir: string): Promise<Wire[]> {
     const result = await this.rpc.call("kone.vcsWorktrees", { cwd: this.vcsCwd(dir) });
     return Array.isArray(result) ? (result as Wire[]) : [];
