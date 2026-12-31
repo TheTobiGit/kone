@@ -441,7 +441,7 @@ class KoneT3Backend extends T3KoneBackend {
    * so a repo cloned in kone is a real T3 project everywhere, phone included. */
   private readonly cloneInFlight = new Map<string, string>();
 
-  private async gitClone(url: string, dest: string): Promise<Record<string, unknown> | null> {
+  private async gitClone(url: string, dest: string): Promise<{ root: string; name: string } | null> {
     const tail = url.replace(/\/+$/, "").split("/").pop() ?? "repository";
     const title = tail.replace(/\.git$/, "") || "repository";
     const projectId = crypto.randomUUID();
@@ -457,8 +457,10 @@ class KoneT3Backend extends T3KoneBackend {
         },
         () => {},
       );
+      // SAFETY: canonical projectClone snapshots carry destinationPath per the contracts.
+      const snap = snapshot as { destinationPath?: string };
       return {
-        root: typeof snapshot.destinationPath === "string" ? snapshot.destinationPath : dest,
+        root: snap.destinationPath ?? dest,
         name: title,
       };
     } finally {
@@ -752,6 +754,11 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.gitCancelClone();
       case "git.create":
         return await this.vcsCreateProject(asObject(args[0]) ?? {});
+      case "git.generateCommitMessage": {
+        const opts = asObject(args[1]);
+        const branch = opts && typeof opts.branch === "string" ? opts.branch : null;
+        return await this.vcsGenerateCommitMessage(text(args[0]), branch);
+      }
       case "agent.previewTurnCheckpoint":
         return await this.previewTurnCheckpoint(text(args[0]), text(args[1]));
       case "agent.revertTurnCheckpoint":

@@ -2962,6 +2962,14 @@ export class T3KoneBackend {
     return typeof result === "string" ? result : null;
   }
 
+  async vcsGenerateCommitMessage(dir: string, branch: string | null): Promise<Wire | null> {
+    const result = await this.rpc.call("kone.vcsGenerateCommitMessage", {
+      cwd: this.vcsCwd(dir),
+      ...(branch !== null ? { branch } : {}),
+    });
+    return result === null ? null : asObject(result);
+  }
+
   async vcsCreateProject(input: Wire): Promise<Wire> {
     return asObject(await this.rpc.call("kone.vcsCreateProject", input));
   }

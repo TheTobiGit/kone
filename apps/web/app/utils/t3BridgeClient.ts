@@ -308,6 +308,7 @@ type GitBridgedKeys =
   | "cancelClone"
   | "onCloneProgress"
   | "create"
+  | "generateCommitMessage"
   | "watchStatus";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
@@ -656,6 +657,24 @@ export function createT3GitApi(
     // Live invalidation is direct-only: callbacks cannot stream through the daemon's
     // request/response transport. Without a direct backend the legacy Electron fs
     // watcher (or the browser's no-op) keeps its current behavior unchanged.
+    generateCommitMessage: async (dir, opts) => {
+      const branch = opts?.branch ?? null;
+      const attempt = async (): Promise<CommitMessageGenerationResult> => {
+        const result = directBackend
+          ? await directOrDaemon(
+              () => directBackend.vcsGenerateCommitMessage(dir, branch),
+              () => call<Wire>("git.generateCommitMessage", [dir, opts ?? {}]),
+            )
+          : await call<Wire>("git.generateCommitMessage", [dir, opts ?? {}]);
+        if (result === null) throw new Error("Nothing staged to commit");
+        // SAFETY: the additive module emits {subject, body} per the contracts.
+        return result as CommitMessageGenerationResult;
+      };
+      if (fallback?.generateCommitMessage) {
+        return await attempt().catch(() => fallback.generateCommitMessage!(dir, opts));
+      }
+      return await attempt();
+    },
     create: async (opts) => {
       // Remote publishing has no additive-module backing yet — it is the canonical
       // publish flow's job. Until wired, a remote request keeps the legacy path.
