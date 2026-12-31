@@ -2714,7 +2714,7 @@ export type PreviewTurnCheckpointResult =
   | { ok: true; wouldWrite: string[]; wouldDelete: string[] }
   | {
       ok: false;
-      reason: "missing" | "no-workdir" | "checkpoint-gone" | "failed";
+      reason: "missing" | "no-workdir" | "checkpoint-gone" | "shared-checkout" | "failed";
       detail?: string;
     };
 
@@ -2726,7 +2726,7 @@ export type RevertTurnCheckpointResult =
   | { ok: true }
   | {
       ok: false;
-      reason: "missing" | "no-workdir" | "busy" | "checkpoint-gone" | "failed";
+      reason: "missing" | "no-workdir" | "busy" | "checkpoint-gone" | "shared-checkout" | "failed";
       detail?: string;
     }
   | { ok: false; reason: "dirty"; wouldWrite: string[]; wouldDelete: string[] };

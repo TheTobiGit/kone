@@ -2436,20 +2436,27 @@ export class T3KoneBackend {
       });
   }
 
-  async previewTurnCheckpoint(_threadId: string, _turnId: string): Promise<Wire> {
-    return {
-      ok: false,
-      reason: "failed",
-      detail: "Files-only checkpoint restore is not available through canonical T3 checkpoints yet.",
-    };
+  async previewTurnCheckpoint(threadId: string, turnId: string): Promise<Wire> {
+    // kone turns are canonical runs one-to-one, so the turn id is the run id.
+    // The additive kone.checkpoints module resolves the pre-turn snapshot and
+    // answers every failure as a reason — stock T3 servers reject the unknown
+    // method, which surfaces as the unsupported `failed` row callers already
+    // render as an unavailable restore.
+    try {
+      return asObject(await this.rpc.call("kone.checkpointPreview", { threadId, runId: turnId }));
+    } catch (error) {
+      return { ok: false, reason: "failed", detail: error instanceof Error ? error.message : String(error) };
+    }
   }
 
-  async revertTurnCheckpoint(_threadId: string, _turnId: string, _force?: boolean): Promise<Wire> {
-    return {
-      ok: false,
-      reason: "failed",
-      detail: "Files-only checkpoint restore is not available through canonical T3 checkpoints yet.",
-    };
+  async revertTurnCheckpoint(threadId: string, turnId: string, force?: boolean): Promise<Wire> {
+    try {
+      return asObject(
+        await this.rpc.call("kone.checkpointRevert", { threadId, runId: turnId, force: force === true }),
+      );
+    } catch (error) {
+      return { ok: false, reason: "failed", detail: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   async spawnChildren(threadId: string): Promise<Wire[]> {
