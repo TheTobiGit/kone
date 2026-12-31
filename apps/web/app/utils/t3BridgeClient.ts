@@ -77,6 +77,7 @@ export type T3KoneAgentApiParts = {
   presets: KonePresetsApi;
   presetsOverrides: Partial<KonePresetsApi>;
   github: ReturnType<typeof createT3GithubApi>;
+  git: ReturnType<typeof createT3GitApi>;
 };
 
 
@@ -262,6 +263,141 @@ export function createT3GithubApi(
   };
 }
 
+/** Canonical-first git workspace surface: the additive kone.vcs server module mirrors
+ * kone's git-core shapes exactly, so canonical answers pass through untransformed and any
+ * failure — stock server, unreachable host — hands the operation to the legacy git-core
+ * implementation, an independent working path. Write operations translate the server's
+ * ok:false mutation result back into the thrown error legacy callers already handle. */
+type GitBridgedKeys =
+  | "status"
+  | "branches"
+  | "log"
+  | "diff"
+  | "content"
+  | "stage"
+  | "unstage"
+  | "discard"
+  | "commit"
+  | "push";
+type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
+
+export function createT3GitApi(
+  fallback: GitFallback,
+  directBackend: T3KoneBackend | undefined,
+  call: <T>(method: string, args: unknown[]) => Promise<T>,
+  directOrDaemon: <T>(direct: () => Promise<T>, daemon: () => Promise<T>) => Promise<T>,
+): Pick<KoneGitApi, GitBridgedKeys> {
+  const route = <T>(
+    method: string,
+    args: unknown[],
+    direct: (() => Promise<T>) | undefined,
+    legacy: (() => Promise<T>) | undefined,
+  ): Promise<T> => {
+    const attempt = (): Promise<T> => {
+      if (directBackend && direct) return directOrDaemon(direct, () => call(method, args));
+      return call(method, args);
+    };
+    if (!legacy) return attempt();
+    return attempt().catch(() => legacy());
+  };
+  /** Server mutations answer {ok:false, detail} where legacy throws — rethrow so callers
+   * keep one failure shape, and fall through to legacy only when the call itself fails. */
+  const mutation = async (
+    method: string,
+    args: unknown[],
+    direct: (() => Promise<{ ok?: boolean; detail?: string }>) | undefined,
+    legacy: (() => Promise<void>) | undefined,
+  ): Promise<void> => {
+    const attempt = async (): Promise<void> => {
+      const raw = directBackend && direct ? await directOrDaemon(direct, () => call(method, args)) : await call(method, args);
+      // SAFETY: kone.vcs mutations answer the contracted {ok, detail} result shape.
+      const result = raw as { ok?: boolean; detail?: string } | null;
+      if (result !== null && result.ok === false) {
+        throw new Error(result.detail || "git operation failed");
+      }
+    };
+    if (!legacy) return attempt();
+    return attempt().catch(() => legacy());
+  };
+  return {
+    status: async (dir) =>
+      route(
+        "git.status",
+        [dir],
+        // SAFETY: the server module emits kone's exact GitStatus shape by design.
+        directBackend ? async () => (await directBackend.vcsStatus(dir)) as GitStatus | null : undefined,
+        fallback?.status ? () => fallback.status!(dir) : undefined,
+      ),
+    branches: async (dir) =>
+      route(
+        "git.branches",
+        [dir],
+        // SAFETY: the server module emits kone's exact GitBranch shape by design.
+        directBackend ? async () => (await directBackend.vcsBranches(dir)) as GitBranch[] : undefined,
+        fallback?.branches ? () => fallback.branches!(dir) : undefined,
+      ),
+    log: async (dir, limit, skip) =>
+      route(
+        "git.log",
+        [dir, limit, skip],
+        // SAFETY: the server module emits kone's exact GitCommit shape by design.
+        directBackend ? async () => (await directBackend.vcsLog(dir, limit, skip)) as GitCommit[] : undefined,
+        fallback?.log ? () => fallback.log!(dir, limit, skip) : undefined,
+      ),
+    diff: async (dir, path, staged) =>
+      route(
+        "git.diff",
+        [dir, path, staged],
+        // SAFETY: the server module emits kone's exact GitFileDiff shape by design.
+        directBackend ? async () => (await directBackend.vcsDiff(dir, path, staged)) as GitFileDiff | null : undefined,
+        fallback?.diff ? () => fallback.diff!(dir, path, staged) : undefined,
+      ),
+    content: async (dir, path) =>
+      route(
+        "git.content",
+        [dir, path],
+        // SAFETY: the server module emits kone's exact GitFileContent shape by design.
+        directBackend ? async () => (await directBackend.vcsContent(dir, path)) as GitFileContent | null : undefined,
+        fallback?.content ? () => fallback.content!(dir, path) : undefined,
+      ),
+    stage: async (dir, paths) =>
+      mutation(
+        "git.stage",
+        [dir, paths],
+        directBackend ? () => directBackend.vcsStage(dir, paths) : undefined,
+        fallback?.stage ? () => fallback.stage!(dir, paths) : undefined,
+      ),
+    unstage: async (dir, paths) =>
+      mutation(
+        "git.unstage",
+        [dir, paths],
+        directBackend ? () => directBackend.vcsUnstage(dir, paths) : undefined,
+        fallback?.unstage ? () => fallback.unstage!(dir, paths) : undefined,
+      ),
+    discard: async (dir, paths) =>
+      mutation(
+        "git.discard",
+        [dir, paths],
+        directBackend ? () => directBackend.vcsDiscard(dir, paths) : undefined,
+        fallback?.discard ? () => fallback.discard!(dir, paths) : undefined,
+      ),
+    commit: async (dir, opts) =>
+      mutation(
+        "git.commit",
+        [dir, opts],
+        directBackend ? () => directBackend.vcsCommit(dir, opts) : undefined,
+        fallback?.commit ? () => fallback.commit!(dir, opts) : undefined,
+      ),
+    push: async (dir, opts) =>
+      mutation(
+        "git.push",
+        [dir, opts],
+        directBackend ? () => directBackend.vcsPush(dir, opts) : undefined,
+        fallback?.push ? () => fallback.push!(dir, opts) : undefined,
+      ),
+  };
+}
+
 export function createT3KoneAgentApiParts(
   fallback: KoneAgentApi | undefined,
   options: T3BridgeClientOptions,
@@ -270,6 +406,7 @@ export function createT3KoneAgentApiParts(
   studioFallback?: KoneStudioApi,
   presetsFallback?: KonePresetsApi,
   githubFallback?: Parameters<typeof createT3GithubApi>[0],
+  gitFallback?: Parameters<typeof createT3GitApi>[0],
 ): T3KoneAgentApiParts {
   const listeners = new Set<(event: RuntimeEvent) => void>();
   let socket: WebSocket | undefined;
@@ -1487,6 +1624,7 @@ export function createT3KoneAgentApiParts(
     usage,
   } as KoneAgentApi;
   const github = createT3GithubApi(githubFallback, directBackend, call, directOrDaemon);
+  const git = createT3GitApi(gitFallback, directBackend, call, directOrDaemon);
 
   return {
     api,
@@ -1501,6 +1639,7 @@ export function createT3KoneAgentApiParts(
     presets,
     presetsOverrides,
     github,
+    git,
   };
 }
 

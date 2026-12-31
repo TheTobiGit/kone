@@ -639,6 +639,26 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.issueAction(text(args[0]), Number(args[1]), text(args[2]));
       case "github.createIssue":
         return await this.createIssue(text(args[0]), asObject(args[1]));
+      case "git.status":
+        return await this.vcsStatus(text(args[0]));
+      case "git.branches":
+        return await this.vcsBranches(text(args[0]));
+      case "git.log":
+        return await this.vcsLog(text(args[0]), typeof args[1] === "number" ? args[1] : undefined, typeof args[2] === "number" ? args[2] : undefined);
+      case "git.diff":
+        return await this.vcsDiff(text(args[0]), text(args[1]), args[2] === true);
+      case "git.content":
+        return await this.vcsContent(text(args[0]), text(args[1]));
+      case "git.stage":
+        return await this.vcsStage(text(args[0]), asArray(args[1]).map((entry) => text(entry)));
+      case "git.unstage":
+        return await this.vcsUnstage(text(args[0]), asArray(args[1]).map((entry) => text(entry)));
+      case "git.discard":
+        return await this.vcsDiscard(text(args[0]), asArray(args[1]).map((entry) => text(entry)));
+      case "git.commit":
+        return await this.vcsCommit(text(args[0]), asObject(args[1]));
+      case "git.push":
+        return await this.vcsPush(text(args[0]), asObject(args[1]));
       case "agent.previewTurnCheckpoint":
         return await this.previewTurnCheckpoint(text(args[0]), text(args[1]));
       case "agent.revertTurnCheckpoint":

@@ -106,6 +106,7 @@ export default defineNuxtPlugin({
       presets,
       presetsOverrides,
       github,
+      git,
     } = createT3KoneAgentApiParts(
       base?.agent as KoneAgentApi | undefined,
       clientOptions,
@@ -114,6 +115,7 @@ export default defineNuxtPlugin({
       shell?.installAgentOverride ? undefined : browserStudioFallback,
       shell?.installAgentOverride ? undefined : browserPresetFallback,
       (base as { github?: never } | null)?.github,
+      (base as { git?: never } | null)?.git,
     );
     const noop = () => () => {};
     // Browser-dev has no native shell. These surfaces are outside the first T3
@@ -175,6 +177,7 @@ export default defineNuxtPlugin({
       studio,
       presets,
       github: { ...(base as { github?: object } | null)?.github, ...github },
+      git: { ...(base as { git?: object } | null)?.git, ...git },
     } as KoneDesktopApi;
     let replaced = false;
     try {

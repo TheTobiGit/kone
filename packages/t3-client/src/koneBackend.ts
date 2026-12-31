@@ -2742,6 +2742,75 @@ export class T3KoneBackend {
     };
   }
 
+  /** kone.vcs pass-throughs: the additive server module mirrors kone's git-core wire
+   * shapes exactly (that was the point of lifting rather than shape-mapping), so each of
+   * these is the canonical call plus the project-alias translation every cwd needs. */
+  private vcsCwd(dir: string): string {
+    return this.t3ProjectPath(dir);
+  }
+
+  async vcsStatus(dir: string): Promise<Wire | null> {
+    const result = await this.rpc.call("kone.vcsStatus", { cwd: this.vcsCwd(dir) });
+    return result === null ? null : asObject(result);
+  }
+
+  async vcsBranches(dir: string): Promise<Wire[]> {
+    return asArray(await this.rpc.call("kone.vcsBranches", { cwd: this.vcsCwd(dir) })).map(asObject);
+  }
+
+  async vcsLog(dir: string, limit?: number, skip?: number): Promise<Wire[]> {
+    return asArray(
+      await this.rpc.call("kone.vcsLog", { cwd: this.vcsCwd(dir), limit, skip }),
+    ).map(asObject);
+  }
+
+  async vcsDiff(dir: string, path: string, staged: boolean): Promise<Wire | null> {
+    const result = await this.rpc.call("kone.vcsDiff", { cwd: this.vcsCwd(dir), path, staged });
+    return result === null ? null : asObject(result);
+  }
+
+  async vcsContent(dir: string, path: string): Promise<Wire | null> {
+    const result = await this.rpc.call("kone.vcsContent", { cwd: this.vcsCwd(dir), path });
+    return result === null ? null : asObject(result);
+  }
+
+  async vcsStage(dir: string, paths: string[]): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsStage", { cwd: this.vcsCwd(dir), paths }));
+  }
+
+  async vcsUnstage(dir: string, paths: string[]): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsUnstage", { cwd: this.vcsCwd(dir), paths }));
+  }
+
+  async vcsDiscard(dir: string, paths: string[]): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsDiscard", { cwd: this.vcsCwd(dir), paths }));
+  }
+
+  async vcsCommit(dir: string, opts: Wire): Promise<Wire> {
+    const input = asObject(opts);
+    return asObject(
+      await this.rpc.call("kone.vcsCommit", {
+        cwd: this.vcsCwd(dir),
+        message: text(input.message),
+        body: text(input.body) || undefined,
+        amend: input.amend === true,
+        noVerify: input.noVerify === true,
+      }),
+    );
+  }
+
+  async vcsPush(dir: string, opts?: Wire): Promise<Wire> {
+    return asObject(
+      await this.rpc.call("kone.vcsPush", {
+        cwd: this.vcsCwd(dir),
+        remote: text(opts?.remote) || undefined,
+        branch: text(opts?.branch) || undefined,
+        setUpstream: opts?.setUpstream === true,
+        force: opts?.force === true,
+      }),
+    );
+  }
+
   async previewTurnCheckpoint(threadId: string, turnId: string): Promise<Wire> {
     // kone turns are canonical runs one-to-one, so the turn id is the run id.
     // The additive kone.checkpoints module resolves the pre-turn snapshot and
