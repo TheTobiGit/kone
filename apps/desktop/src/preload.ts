@@ -7,7 +7,6 @@ import type {
   ConversationSearchHit,
   ConversationSearchOptions,
   QueuedTurnRow,
-  StoredStudioLayout,
   StoredThreadPage,
   SubagentPresetRecord,
   NativeSubagentConfig,
@@ -45,7 +44,6 @@ import type {
   ThreadExportDialogResult,
   ThreadExportFormat,
 } from "@kone/protocol/thread-export";
-import type { StudioSaveInput } from "./modules/studio/index.js";
 import type {
   ApprovalDecision,
   ChatAttachment,
@@ -1049,9 +1047,10 @@ const api = {
       ipcRenderer.invoke("jev:route", input),
   },
   studio: {
-    load: (): Promise<StoredStudioLayout | null> => ipcRenderer.invoke("studio:load"),
-    save: (input: StudioSaveInput): Promise<{ savedAt: number } | null> =>
-      ipcRenderer.invoke("studio:save", input),
+    // Server-owned in canonical mode: wrap-target stubs only, never executed
+    // while the T3 bridge is active.
+    load: (): Promise<never> => Promise.reject(new Error("studio layout moved server-side")),
+    save: (): Promise<never> => Promise.reject(new Error("studio layout moved server-side")),
   },
   roster: {
     hydrate: (input: RosterHydrateInput): Promise<RosterSnapshot> =>

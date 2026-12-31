@@ -19,7 +19,6 @@ import { titleBarOptions } from "./chrome.js";
 import { registerFsIpc } from "./modules/fs/fs.js";
 import { cancelAllClones, registerGitIpc } from "./modules/git/index.js";
 import { registerSystemIpc } from "./modules/system/system.js";
-import { registerStudioIpc } from "./modules/studio/index.js";
 import { registerRosterIpc } from "./modules/roster/index.js";
 import { registerAvatarsIpc } from "./modules/avatars/index.js";
 import { registerPresetsIpc } from "./modules/presets/index.js";
@@ -317,9 +316,6 @@ function registerIpc() {
 
   // Jev: the router that picks which agent answers a request.
   registerJevIpc();
-
-  // The studio plane: one row of panes per project (order, kinds, widths, focus).
-  registerStudioIpc();
 
   // The roster: the agents you can hand work to, and each project's team.
   registerRosterIpc();
