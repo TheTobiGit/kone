@@ -2962,6 +2962,79 @@ export class T3KoneBackend {
     return typeof result === "string" ? result : null;
   }
 
+  /** Canonical clone is project-centric: starting one creates the canonical project
+   * and returns once cloning begins; completion and progress arrive over the
+   * subscribeProjectClones snapshot stream. */
+  async projectCloneStart(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("projectClone.start", input));
+  }
+
+  async projectCloneCancel(projectId: string): Promise<void> {
+    await this.rpc.call("projectClone.cancel", { projectId });
+  }
+
+  watchProjectClones(cb: (snapshots: Wire[]) => void): () => void {
+    let stopped = false;
+    let subscriptionId: number | string | undefined;
+    void this.rpc
+      .subscribe("subscribeProjectClones", {}, (values) => {
+        if (stopped) return;
+        // Each chunk value is itself the full clone-list event — an array of snapshots.
+        for (const value of values) {
+          if (Array.isArray(value)) cb(value as Wire[]);
+        }
+      })
+      .then((id) => {
+        if (stopped) this.rpc.unsubscribe?.(id);
+        else subscriptionId = id;
+      })
+      .catch(() => {});
+    return () => {
+      stopped = true;
+      if (subscriptionId !== undefined) this.rpc.unsubscribe?.(subscriptionId);
+    };
+  }
+
+  /** Start a canonical clone and wait for its terminal phase, feeding progress
+   * snapshots to `onProgress` as they stream in. Rejects with the server's own
+   * error text on failure; cancellation rejects with a `cancelled` marker the
+   * renderer treats as a quiet abort. */
+  async cloneAndWait(
+    input: Wire,
+    onProgress: (snapshot: Wire) => void,
+  ): Promise<Wire> {
+    const projectId = input.projectId as string;
+    return await new Promise<Wire>((resolvePromise, rejectPromise) => {
+      let settled = false;
+      const unwatch = this.watchProjectClones((snapshots) => {
+        for (const snapshot of snapshots) {
+          if (snapshot.projectId !== projectId) continue;
+          if (snapshot.phase === "running") {
+            onProgress(snapshot);
+            continue;
+          }
+          if (settled) continue;
+          settled = true;
+          unwatch();
+          if (snapshot.phase === "done") {
+            resolvePromise(snapshot);
+          } else if (snapshot.phase === "cancelled") {
+            rejectPromise(new Error("Clone cancelled"));
+          } else {
+            rejectPromise(new Error(typeof snapshot.error === "string" && snapshot.error.length > 0 ? snapshot.error : "Clone failed"));
+          }
+          return;
+        }
+      });
+      this.projectCloneStart(input).catch((error) => {
+        if (settled) return;
+        settled = true;
+        unwatch();
+        rejectPromise(error instanceof Error ? error : new Error(String(error)));
+      });
+    });
+  }
+
   /** Live status invalidation rides the canonical broadcaster as a trigger: the thin
    * stream payload is deliberately omitted and any stream event re-reads the rich
    * kone.vcsStatus surface, debounced so a burst of fs events costs one read. */

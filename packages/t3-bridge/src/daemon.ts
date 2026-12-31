@@ -437,6 +437,41 @@ class KoneT3Backend extends T3KoneBackend {
     return writeThreadExport(store as never, threadId, format, filePath);
   }
 
+  /** Canonical clone is project-centric: starting one creates the canonical project,
+   * so a repo cloned in kone is a real T3 project everywhere, phone included. */
+  private readonly cloneInFlight = new Map<string, string>();
+
+  private async gitClone(url: string, dest: string): Promise<Record<string, unknown> | null> {
+    const tail = url.replace(/\/+$/, "").split("/").pop() ?? "repository";
+    const title = tail.replace(/\.git$/, "") || "repository";
+    const projectId = crypto.randomUUID();
+    this.cloneInFlight.set("active", projectId);
+    try {
+      const snapshot = await this.cloneAndWait(
+        {
+          projectId,
+          title,
+          createdAt: new Date().toISOString(),
+          remoteUrl: url,
+          destinationPath: dest,
+        },
+        () => {},
+      );
+      return {
+        root: typeof snapshot.destinationPath === "string" ? snapshot.destinationPath : dest,
+        name: title,
+      };
+    } finally {
+      this.cloneInFlight.delete("active");
+    }
+  }
+
+  private async gitCancelClone(): Promise<void> {
+    const projectId = this.cloneInFlight.get("active");
+    if (!projectId) return;
+    await this.projectCloneCancel(projectId).catch(() => {});
+  }
+
   async call(method: string, args: Wire[]): Promise<Wire> {
     switch (method) {
       case "agent.surface": {
@@ -711,6 +746,10 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.vcsLogo(text(args[0]));
       case "git.readImage":
         return await this.vcsReadImage(text(args[0]), text(args[1]));
+      case "git.clone":
+        return await this.gitClone(text(args[0]), text(args[1]));
+      case "git.cancelClone":
+        return await this.gitCancelClone();
       case "agent.previewTurnCheckpoint":
         return await this.previewTurnCheckpoint(text(args[0]), text(args[1]));
       case "agent.revertTurnCheckpoint":

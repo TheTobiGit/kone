@@ -304,6 +304,9 @@ type GitBridgedKeys =
   | "readme"
   | "identity"
   | "logo"
+  | "clone"
+  | "cancelClone"
+  | "onCloneProgress"
   | "watchStatus";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
@@ -313,6 +316,25 @@ export function createT3GitApi(
   call: <T>(method: string, args: unknown[]) => Promise<T>,
   directOrDaemon: <T>(direct: () => Promise<T>, daemon: () => Promise<T>) => Promise<T>,
 ): Pick<KoneGitApi, GitBridgedKeys> {
+  const cloneProgressListeners = new Set<(p: { progress: number; stage: string }) => void>();
+  const cloneInFlight: { projectId: string | null } = { projectId: null };
+  const CLONE_STAGE_CAPTIONS: Record<string, string> = {
+    connecting: "Connecting\u2026",
+    counting: "Counting objects\u2026",
+    receiving: "Receiving objects\u2026",
+    resolving: "Resolving deltas\u2026",
+    checkout: "Checking out\u2026",
+  };
+  const emitCloneProgress = (snapshot: Record<string, unknown>): void => {
+    const percent = typeof snapshot.percent === "number" ? snapshot.percent : 0;
+    const stageKey = typeof snapshot.stage === "string" ? snapshot.stage : "connecting";
+    const event = {
+      progress: Math.max(0, Math.min(1, percent / 100)),
+      stage: CLONE_STAGE_CAPTIONS[stageKey] ?? "Cloning\u2026",
+    };
+    for (const cb of cloneProgressListeners) cb(event);
+  };
+
   const route = <T>(
     method: string,
     args: unknown[],
@@ -632,6 +654,70 @@ export function createT3GitApi(
     // Live invalidation is direct-only: callbacks cannot stream through the daemon's
     // request/response transport. Without a direct backend the legacy Electron fs
     // watcher (or the browser's no-op) keeps its current behavior unchanged.
+    clone: async (url, dest) => {
+      if (!directBackend) {
+        // Daemon mode carries the wait but not the progress stream.
+        if (fallback?.clone) {
+          try {
+            return await call<Awaited<ReturnType<KoneGitApi["clone"]>>>("git.clone", [url, dest]);
+          } catch {
+            return await fallback.clone(url, dest);
+          }
+        }
+        return await call("git.clone", [url, dest]);
+      }
+      const tail = url.replace(/\/+$/, "").split("/").pop() ?? "repository";
+      const title = tail.replace(/\.git$/, "") || "repository";
+      const projectId = crypto.randomUUID();
+      cloneInFlight.projectId = projectId;
+      try {
+        const snapshot = await directBackend.cloneAndWait(
+          {
+            projectId,
+            title,
+            createdAt: new Date().toISOString(),
+            remoteUrl: url,
+            destinationPath: dest,
+          },
+          (progress) => emitCloneProgress(progress),
+        );
+        return {
+          root: typeof snapshot.destinationPath === "string" ? snapshot.destinationPath : dest,
+          name: title,
+        };
+      } catch (error) {
+        if (fallback?.clone) {
+          const detail = error instanceof Error ? error.message : "";
+          // A canonical server refusal (stock server, unreachable host) falls back; a
+          // real clone failure surfaces, since legacy would fail the same way.
+          if (/not implemented|unknown method|unavailable/i.test(detail)) return await fallback.clone(url, dest);
+        }
+        throw error;
+      } finally {
+        cloneInFlight.projectId = null;
+      }
+    },
+    cancelClone: async () => {
+      if (directBackend && cloneInFlight.projectId) {
+        await directBackend.projectCloneCancel(cloneInFlight.projectId).catch(() => {});
+        return;
+      }
+      if (fallback?.cancelClone) {
+        try {
+          await call("git.cancelClone", []);
+        } catch {
+          await fallback.cancelClone();
+        }
+        return;
+      }
+      await call("git.cancelClone", []);
+    },
+    onCloneProgress: (cb) => {
+      cloneProgressListeners.add(cb);
+      return () => {
+        cloneProgressListeners.delete(cb);
+      };
+    },
     watchStatus: (dir, cb) => {
       if (!directBackend) return fallback?.watchStatus ? fallback.watchStatus(dir, cb) : () => {};
       return directBackend.watchVcsStatus(dir, (status) => {
