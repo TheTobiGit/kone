@@ -754,6 +754,8 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.gitCancelClone();
       case "git.create":
         return await this.vcsCreateProject(asObject(args[0]) ?? {});
+      case "git.runStackedAction":
+        return await this.runStackedAction({ ...(asObject(args[1]) ?? {}), dir: text(args[0]) }, () => {});
       case "git.generateCommitMessage": {
         const opts = asObject(args[1]);
         const branch = opts && typeof opts.branch === "string" ? opts.branch : null;

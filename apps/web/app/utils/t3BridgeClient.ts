@@ -309,6 +309,8 @@ type GitBridgedKeys =
   | "onCloneProgress"
   | "create"
   | "generateCommitMessage"
+  | "runStackedAction"
+  | "onActionProgress"
   | "watchStatus";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
@@ -319,6 +321,12 @@ export function createT3GitApi(
   directOrDaemon: <T>(direct: () => Promise<T>, daemon: () => Promise<T>) => Promise<T>,
 ): Pick<KoneGitApi, GitBridgedKeys> {
   const cloneProgressListeners = new Set<(p: { progress: number; stage: string }) => void>();
+  const actionProgressListeners = new Set<(event: { phase: string; message: string }) => void>();
+  const emitActionProgress = (event: Wire): void => {
+    // SAFETY: the backend maps canonical phase events into {phase, message}.
+    const mapped = event as { phase: string; message: string };
+    for (const cb of actionProgressListeners) cb(mapped);
+  };
   const cloneInFlight = new Map<string, string>();
   const CLONE_STAGE_CAPTIONS: Record<string, string> = {
     connecting: "Connecting\u2026",
@@ -657,6 +665,28 @@ export function createT3GitApi(
     // Live invalidation is direct-only: callbacks cannot stream through the daemon's
     // request/response transport. Without a direct backend the legacy Electron fs
     // watcher (or the browser's no-op) keeps its current behavior unchanged.
+    runStackedAction: async (dir, input) => {
+      const attempt = async (): Promise<GitRunStackedActionResult> => {
+        const result = directBackend
+          ? await directOrDaemon(
+              () => directBackend.runStackedAction({ ...input, dir }, emitActionProgress),
+              () => call<Wire>("git.runStackedAction", [dir, input]),
+            )
+          : await call<Wire>("git.runStackedAction", [dir, input]);
+        // SAFETY: the backend maps canonical step results into kone's result shape.
+        return result as GitRunStackedActionResult;
+      };
+      if (fallback?.runStackedAction) {
+        return await attempt().catch(() => fallback.runStackedAction!(dir, input));
+      }
+      return await attempt();
+    },
+    onActionProgress: (cb) => {
+      actionProgressListeners.add(cb);
+      return () => {
+        actionProgressListeners.delete(cb);
+      };
+    },
     generateCommitMessage: async (dir, opts) => {
       const branch = opts?.branch ?? null;
       const attempt = async (): Promise<CommitMessageGenerationResult> => {

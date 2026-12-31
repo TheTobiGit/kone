@@ -2962,6 +2962,81 @@ export class T3KoneBackend {
     return typeof result === "string" ? result : null;
   }
 
+  /** Canonical stacked action: a commit/push/PR pipeline streaming progress events.
+   * kone's branchName/pushTarget/prTitle/prBody/prDraft inputs have no canonical
+   * equivalent — canonical names branches and writes PR content itself. */
+  async runStackedAction(
+    input: Wire,
+    onProgress: (event: Wire) => void,
+  ): Promise<Wire> {
+    const actionMap: Record<string, string> = {
+      commit: "commit",
+      commit_push: "commit_push",
+      commit_push_pr: "commit_push_pr",
+      commit_new_branch: "commit",
+    };
+    const koneAction = typeof input.action === "string" ? input.action : "commit";
+    const message = typeof input.message === "string" ? input.message : "";
+    const body = typeof input.body === "string" ? input.body : "";
+    const commitMessage = body ? `${message}\n\n${body}` : message;
+    const filePaths = Array.isArray(input.filePaths) && input.filePaths.length > 0 ? input.filePaths : undefined;
+    const payload: Wire = {
+      actionId: crypto.randomUUID(),
+      cwd: this.vcsCwd(input.dir as string),
+      action: actionMap[koneAction] ?? "commit",
+      commitMessage,
+      ...(koneAction === "commit_new_branch" || input.featureBranch === true ? { featureBranch: true } : {}),
+      ...(filePaths !== undefined ? { filePaths } : {}),
+    };
+    return await new Promise<Wire>((resolvePromise, rejectPromise) => {
+      let settled = false;
+      void this.rpc
+        .subscribe("git.runStackedAction", payload, (values) => {
+          for (const value of values) {
+            const event = asObject(value);
+            if (!event) continue;
+            if (event.kind === "phase_started") {
+              onProgress({
+                phase: event.phase,
+                message: typeof event.label === "string" ? event.label : "",
+              });
+              continue;
+            }
+            if (event.kind === "action_finished") {
+              if (settled) return;
+              settled = true;
+              const result = asObject(event.result) ?? {};
+              const commit = asObject(result.commit) ?? {};
+              const push = asObject(result.push) ?? {};
+              const branch = asObject(result.branch) ?? {};
+              const pr = asObject(result.pr) ?? {};
+              resolvePromise({
+                action: koneAction,
+                ...(typeof commit.commitSha === "string" ? { commitSha: commit.commitSha } : {}),
+                ...(typeof commit.subject === "string" ? { subject: commit.subject } : {}),
+                ...(typeof branch.name === "string" ? { branch: branch.name } : {}),
+                ...(push.status === "pushed" || push.status === "already_up_to_date" ? { pushed: true } : {}),
+                ...(typeof pr.number === "number" ? { prNumber: pr.number } : {}),
+                ...(typeof pr.url === "string" ? { prUrl: pr.url } : {}),
+              });
+              return;
+            }
+            if (event.kind === "action_failed") {
+              if (settled) return;
+              settled = true;
+              rejectPromise(new Error(typeof event.message === "string" ? event.message : "Action failed"));
+              return;
+            }
+          }
+        })
+        .catch((error) => {
+          if (settled) return;
+          settled = true;
+          rejectPromise(error instanceof Error ? error : new Error(String(error)));
+        });
+    });
+  }
+
   async vcsGenerateCommitMessage(dir: string, branch: string | null): Promise<Wire | null> {
     const result = await this.rpc.call("kone.vcsGenerateCommitMessage", {
       cwd: this.vcsCwd(dir),
