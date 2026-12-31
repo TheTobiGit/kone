@@ -9,6 +9,7 @@ import type {
   KoneFsApi,
   KoneAgentApi,
   KoneAgentHistoryApi,
+  KoneAgentInventoryApi,
   KoneAgentSkillsApi,
   KoneAgentQuotaApi,
   KoneAgentUsageApi,
@@ -34,6 +35,7 @@ import type {
   ProviderSettingsSnapshot,
   ProviderStatus,
   RuntimeEvent,
+  SkillDetail,
   SendTurnInput,
   SessionStartInput,
   TurnStartResult,
@@ -1687,6 +1689,107 @@ export function createT3KoneAgentApiParts(
       : (provider: ProviderKind, cwd: string | null) => call("agent.skills.listInvokable", [provider, cwd]),
   } as KoneAgentSkillsApi;
 
+  /* The skill detail read ports client-side onto canonical file RPCs: the file
+   * and its sibling resources come from projects.readFile/listEntries and the
+   * frontmatter parse is dependency-free scalar work. Degradation: canonical
+   * listings carry no mtime, so modifiedAt is 0 and the detail pane shows no
+   * date — documented in the design doc. Never throws, matching the legacy
+   * contract, so a bad path resolves null. */
+  const SKILL_BODY_CAP = 20_000;
+  const SKILL_RESOURCES_CAP = 60;
+  const SKILL_FRONTMATTER_BLOCK = /^---\s*\n[\s\S]*?\n---\s*(?:\n|$)/;
+  const parseSkillFrontmatter = (markdown: string): Record<string, string> => {
+    const normalized = markdown.replace(/\r\n/g, "\n");
+    const match = /^---\s*\n([\s\S]*?)\n---\s*(?:\n|$)/.exec(normalized);
+    if (!match) return {};
+    const record: Record<string, string> = {};
+    for (const line of (match[1] ?? "").split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const separator = trimmed.indexOf(":");
+      if (separator <= 0) continue;
+      const key = trimmed.slice(0, separator).trim();
+      let value = trimmed.slice(separator + 1).trim();
+      if (value.length >= 2) {
+        const first = value[0];
+        const last = value[value.length - 1];
+        if ((first === '"' && last === '"') || (first === "'" && last === "'")) value = value.slice(1, -1).trim();
+      }
+      if (key) record[key] = value;
+    }
+    return record;
+  };
+  const canonicalReadSkill = async (skillMdPath: string): Promise<SkillDetail | null> => {
+    const normalized = skillMdPath.replace(/\\/g, "/");
+    if (!normalized.startsWith("/") && !/^[A-Za-z]:\//.test(normalized)) return null;
+    if (!normalized.endsWith("/SKILL.md")) return null;
+    const directory = normalized.slice(0, normalized.length - "/SKILL.md".length);
+    const read = async (input: Wire): Promise<Wire> =>
+      directBackend
+        ? await directOrDaemon(
+            () => directBackend.projectReadFile(input),
+            () => call("fs.readFile", [input]),
+          )
+        : await call<Wire>("fs.readFile", [input]);
+    const list = async (input: Wire): Promise<Wire> =>
+      directBackend
+        ? await directOrDaemon(
+            () => directBackend.projectListEntries(input),
+            () => call("fs.listEntries", [input]),
+          )
+        : await call<Wire>("fs.listEntries", [input]);
+    try {
+      const file = await read({ cwd: directory, relativePath: "SKILL.md" });
+      // SAFETY: projects.readFile validates contents as a string at the wire boundary.
+      const raw = (file.contents ?? "") as string;
+      if (!raw) return null;
+      const frontmatter = parseSkillFrontmatter(raw);
+      let body = raw.replace(/\r\n/g, "\n").replace(SKILL_FRONTMATTER_BLOCK, "").trim();
+      const bodyTruncated = body.length > SKILL_BODY_CAP;
+      if (bodyTruncated) body = body.slice(0, SKILL_BODY_CAP);
+      const entries: SkillDetail["resources"] = [];
+      try {
+        const listing = await list({ cwd: directory });
+        const rows = Array.isArray(listing.entries) ? listing.entries : [];
+        for (const entry of rows) {
+          // SAFETY: projects.listEntries validates path as a non-empty string per entry.
+          const entryPath = (entry?.path ?? "") as string;
+          const name = entryPath.split("/").pop() ?? "";
+          if (!name || name === "SKILL.md" || name.startsWith(".")) continue;
+          entries.push({ name, kind: entry.kind === "directory" ? "directory" : "file" });
+          if (entries.length >= SKILL_RESOURCES_CAP) break;
+        }
+        entries.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "directory" ? -1 : 1));
+      } catch {
+        // Sibling resources are a bonus the detail view can do without.
+      }
+      return {
+        path: skillMdPath,
+        directory,
+        // SAFETY: projects.readFile validates byteLength as a non-negative integer.
+        bytes: (file.byteLength ?? raw.length) as number,
+        modifiedAt: 0,
+        frontmatter,
+        body,
+        bodyTruncated,
+        resources: entries,
+      };
+    } catch {
+      return null;
+    }
+  };
+  // SAFETY: readSkill satisfies the inventory detail contract; scan and the
+  // rest pass through from the fallback unchanged.
+  const inventory = {
+    ...fallback?.inventory,
+    readSkill: async (skillMdPath: string): Promise<SkillDetail | null> => {
+      const detail = await canonicalReadSkill(skillMdPath);
+      if (detail) return detail;
+      if (fallback?.inventory?.readSkill) return await fallback.inventory.readSkill(skillMdPath);
+      return null;
+    },
+  } as KoneAgentInventoryApi;
+
   // SAFETY: the fallback owns no canonical quota implementation; these two
   // methods map T3's server-side usage-limit probe while preserving kone's UI contract.
   const quota = {
@@ -2314,6 +2417,7 @@ export function createT3KoneAgentApiParts(
     skills,
     quota,
     usage,
+    inventory,
   } as KoneAgentApi;
   const github = createT3GithubApi(githubFallback, directBackend, call, directOrDaemon);
   const git = createT3GitApi(gitFallback, directBackend, call, directOrDaemon);
