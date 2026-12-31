@@ -107,7 +107,6 @@ import type {
 import type { ProviderSignInStart } from "./agent/providerSignInIpc.js";
 import type { JevRouteInput, JevRouteResult, JevStatus } from "./modules/jev/index.js";
 import type { AvatarFetchInput, AvatarFetchResult } from "./modules/avatars/index.js";
-import type { DirListing, ProjectDirListing, ProjectFileText } from "./modules/fs/fs.js";
 import type { AppearancePush, ThemeMode } from "./modules/system/system.js";
 import type { AppStatePush } from "./modules/appState/index.js";
 import type {
@@ -206,14 +205,12 @@ const api = {
   platform: process.platform,
   fs: {
     home: (): Promise<string> => ipcRenderer.invoke("fs:home"),
-    listDir: (dir: string): Promise<DirListing> =>
-      ipcRenderer.invoke("fs:list-dir", dir),
-    listProjectDir: (root: string, dir: string): Promise<ProjectDirListing> =>
-      ipcRenderer.invoke("fs:project-list", root, dir),
-    readProjectFile: (root: string, path: string): Promise<ProjectFileText> =>
-      ipcRenderer.invoke("fs:project-read", root, path),
-    writeProjectFile: (root: string, path: string, content: string): Promise<void> =>
-      ipcRenderer.invoke("fs:project-write", root, path, content),
+    // Server-owned in canonical mode: wrap-target stubs only, never executed
+    // while the T3 bridge is active.
+    listDir: (): Promise<never> => Promise.reject(new Error("file browsing moved server-side")),
+    listProjectDir: (): Promise<never> => Promise.reject(new Error("project files moved server-side")),
+    readProjectFile: (): Promise<never> => Promise.reject(new Error("project files moved server-side")),
+    writeProjectFile: (): Promise<never> => Promise.reject(new Error("project files moved server-side")),
   },
   git: {
     detect: (dir: string): Promise<GitRepo | null> =>

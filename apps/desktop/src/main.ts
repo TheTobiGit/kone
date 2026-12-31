@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -16,7 +17,6 @@ import { createLocalImageGrants } from "./localImageProtocol.js";
 import { serveVisual } from "./visualProtocol.js";
 import { isRendererOriginNavigation, parseSafeExternalUrl } from "./lib/safeExternalUrl.js";
 import { titleBarOptions } from "./chrome.js";
-import { registerFsIpc } from "./modules/fs/fs.js";
 import { cancelAllClones, registerGitIpc } from "./modules/git/index.js";
 import { registerSystemIpc } from "./modules/system/system.js";
 import { registerAvatarsIpc } from "./modules/avatars/index.js";
@@ -297,7 +297,7 @@ if (!gotSingleInstanceLock) {
 
 function registerIpc() {
   // Directory browsing for the in-app folder picker.
-  registerFsIpc();
+  ipcMain.handle("fs:home", () => os.homedir());
 
   // Git inspection (recognize repos, read status / branches / commits).
   registerGitIpc();
