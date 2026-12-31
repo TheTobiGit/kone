@@ -2838,6 +2838,78 @@ export class T3KoneBackend {
     return asArray(await this.rpc.call("kone.vcsRemotes", { cwd: this.vcsCwd(dir) })).map(asObject);
   }
 
+  async vcsCheckoutCarrying(dir: string, ref: string): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsCheckoutCarrying", { cwd: this.vcsCwd(dir), ref }));
+  }
+
+  async vcsSetUpstream(dir: string, name: string, upstream: string): Promise<Wire> {
+    return asObject(
+      await this.rpc.call("kone.vcsSetUpstream", { cwd: this.vcsCwd(dir), name, upstream }),
+    );
+  }
+
+  async vcsMerge(dir: string, name: string, noFf?: boolean): Promise<Wire> {
+    return asObject(
+      await this.rpc.call("kone.vcsMerge", { cwd: this.vcsCwd(dir), name, noFf: noFf === true }),
+    );
+  }
+
+  async vcsFastForward(dir: string, name: string): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsFastForward", { cwd: this.vcsCwd(dir), name }));
+  }
+
+  async vcsRenameBranch(dir: string, from: string, to: string): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsRenameBranch", { cwd: this.vcsCwd(dir), from, to }));
+  }
+
+  async vcsDeleteBranch(dir: string, name: string, opts?: Wire): Promise<Wire> {
+    return asObject(
+      await this.rpc.call("kone.vcsDeleteBranch", {
+        cwd: this.vcsCwd(dir),
+        name,
+        force: opts?.force === true,
+        remote: opts?.remote === true,
+      }),
+    );
+  }
+
+  async vcsContinueOperation(dir: string): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsContinueOperation", { cwd: this.vcsCwd(dir) }));
+  }
+
+  async vcsAbortOperation(dir: string): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsAbortOperation", { cwd: this.vcsCwd(dir) }));
+  }
+
+  async vcsRepoState(dir: string): Promise<Wire | null> {
+    const result = await this.rpc.call("kone.vcsRepoState", { cwd: this.vcsCwd(dir) });
+    return result === null ? null : asObject(result);
+  }
+
+  async vcsStashes(dir: string): Promise<Wire[]> {
+    return asArray(await this.rpc.call("kone.vcsStashes", { cwd: this.vcsCwd(dir) })).map(asObject);
+  }
+
+  async vcsStashPush(dir: string, opts?: Wire): Promise<Wire> {
+    return asObject(
+      await this.rpc.call("kone.vcsStashPush", {
+        cwd: this.vcsCwd(dir),
+        message: text(opts?.message) || undefined,
+        includeUntracked: opts?.includeUntracked === true,
+      }),
+    );
+  }
+
+  async vcsStashApply(dir: string, index: number, pop?: boolean): Promise<Wire> {
+    return asObject(
+      await this.rpc.call("kone.vcsStashApply", { cwd: this.vcsCwd(dir), index, pop: pop === true }),
+    );
+  }
+
+  async vcsStashDrop(dir: string, index: number): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsStashDrop", { cwd: this.vcsCwd(dir), index }));
+  }
+
   async previewTurnCheckpoint(threadId: string, turnId: string): Promise<Wire> {
     // kone turns are canonical runs one-to-one, so the turn id is the run id.
     // The additive kone.checkpoints module resolves the pre-turn snapshot and

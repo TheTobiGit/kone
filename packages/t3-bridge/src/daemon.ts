@@ -669,6 +669,32 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.vcsContributors(text(args[0]));
       case "git.remotes":
         return await this.vcsRemotes(text(args[0]));
+      case "git.checkoutCarrying":
+        return await this.vcsCheckoutCarrying(text(args[0]), text(args[1]));
+      case "git.setUpstream":
+        return await this.vcsSetUpstream(text(args[0]), text(args[1]), text(args[2]));
+      case "git.mergeBranch":
+        return await this.vcsMerge(text(args[0]), text(args[1]), asObject(args[2])?.noFf === true);
+      case "git.fastForward":
+        return await this.vcsFastForward(text(args[0]), text(args[1]));
+      case "git.renameBranch":
+        return await this.vcsRenameBranch(text(args[0]), text(args[1]), text(args[2]));
+      case "git.deleteBranch":
+        return await this.vcsDeleteBranch(text(args[0]), text(args[1]), asObject(args[2]));
+      case "git.continueOperation":
+        return await this.vcsContinueOperation(text(args[0]));
+      case "git.abortOperation":
+        return await this.vcsAbortOperation(text(args[0]));
+      case "git.repoState":
+        return await this.vcsRepoState(text(args[0]));
+      case "git.stashes":
+        return await this.vcsStashes(text(args[0]));
+      case "git.stashPush":
+        return await this.vcsStashPush(text(args[0]), asObject(args[1]));
+      case "git.stashApply":
+        return await this.vcsStashApply(text(args[0]), typeof args[1] === "number" ? args[1] : 0, asObject(args[2])?.pop === true);
+      case "git.stashDrop":
+        return await this.vcsStashDrop(text(args[0]), typeof args[1] === "number" ? args[1] : 0);
       case "agent.previewTurnCheckpoint":
         return await this.previewTurnCheckpoint(text(args[0]), text(args[1]));
       case "agent.revertTurnCheckpoint":

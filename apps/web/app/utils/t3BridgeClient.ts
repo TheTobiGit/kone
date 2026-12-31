@@ -283,7 +283,20 @@ type GitBridgedKeys =
   | "commitDiff"
   | "branchCompare"
   | "contributors"
-  | "remotes";
+  | "remotes"
+  | "checkoutCarrying"
+  | "setUpstream"
+  | "mergeBranch"
+  | "fastForward"
+  | "renameBranch"
+  | "deleteBranch"
+  | "continueOperation"
+  | "abortOperation"
+  | "repoState"
+  | "stashes"
+  | "stashPush"
+  | "stashApply"
+  | "stashDrop";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
 export function createT3GitApi(
@@ -462,6 +475,99 @@ export function createT3GitApi(
         // SAFETY: the server module emits kone's exact GitRemote shape by design.
         directBackend ? async () => (await directBackend.vcsRemotes(dir)) as GitRemote[] : undefined,
         fallback?.remotes ? () => fallback.remotes!(dir) : undefined,
+      ),
+    checkoutCarrying: async (dir, branch) =>
+      mutation(
+        "git.checkoutCarrying",
+        [dir, branch],
+        directBackend ? () => directBackend.vcsCheckoutCarrying(dir, branch) : undefined,
+        fallback?.checkoutCarrying ? () => fallback.checkoutCarrying!(dir, branch) : undefined,
+      ),
+    setUpstream: async (dir, name, upstream) =>
+      mutation(
+        "git.setUpstream",
+        [dir, name, upstream],
+        directBackend ? () => directBackend.vcsSetUpstream(dir, name, upstream) : undefined,
+        fallback?.setUpstream ? () => fallback.setUpstream!(dir, name, upstream) : undefined,
+      ),
+    mergeBranch: async (dir, name, opts) =>
+      mutation(
+        "git.mergeBranch",
+        [dir, name, opts],
+        directBackend ? () => directBackend.vcsMerge(dir, name, opts?.noFf) : undefined,
+        fallback?.mergeBranch ? () => fallback.mergeBranch!(dir, name, opts) : undefined,
+      ),
+    fastForward: async (dir, name) =>
+      mutation(
+        "git.fastForward",
+        [dir, name],
+        directBackend ? () => directBackend.vcsFastForward(dir, name) : undefined,
+        fallback?.fastForward ? () => fallback.fastForward!(dir, name) : undefined,
+      ),
+    renameBranch: async (dir, from, to) =>
+      mutation(
+        "git.renameBranch",
+        [dir, from, to],
+        directBackend ? () => directBackend.vcsRenameBranch(dir, from, to) : undefined,
+        fallback?.renameBranch ? () => fallback.renameBranch!(dir, from, to) : undefined,
+      ),
+    deleteBranch: async (dir, name, opts) =>
+      mutation(
+        "git.deleteBranch",
+        [dir, name, opts],
+        directBackend ? () => directBackend.vcsDeleteBranch(dir, name, opts) : undefined,
+        fallback?.deleteBranch ? () => fallback.deleteBranch!(dir, name, opts) : undefined,
+      ),
+    continueOperation: async (dir) =>
+      mutation(
+        "git.continueOperation",
+        [dir],
+        directBackend ? () => directBackend.vcsContinueOperation(dir) : undefined,
+        fallback?.continueOperation ? () => fallback.continueOperation!(dir) : undefined,
+      ),
+    abortOperation: async (dir) =>
+      mutation(
+        "git.abortOperation",
+        [dir],
+        directBackend ? () => directBackend.vcsAbortOperation(dir) : undefined,
+        fallback?.abortOperation ? () => fallback.abortOperation!(dir) : undefined,
+      ),
+    repoState: async (dir) =>
+      route(
+        "git.repoState",
+        [dir],
+        // SAFETY: the server module emits kone's exact GitRepoState shape by design.
+        directBackend ? async () => (await directBackend.vcsRepoState(dir)) as GitRepoState | null : undefined,
+        fallback?.repoState ? () => fallback.repoState!(dir) : undefined,
+      ),
+    stashes: async (dir) =>
+      route(
+        "git.stashes",
+        [dir],
+        // SAFETY: the server module emits kone's exact GitStashEntry shape by design.
+        directBackend ? async () => (await directBackend.vcsStashes(dir)) as GitStashEntry[] : undefined,
+        fallback?.stashes ? () => fallback.stashes!(dir) : undefined,
+      ),
+    stashPush: async (dir, opts) =>
+      mutation(
+        "git.stashPush",
+        [dir, opts],
+        directBackend ? () => directBackend.vcsStashPush(dir, opts) : undefined,
+        fallback?.stashPush ? () => fallback.stashPush!(dir, opts) : undefined,
+      ),
+    stashApply: async (dir, index, opts) =>
+      mutation(
+        "git.stashApply",
+        [dir, index, opts],
+        directBackend ? () => directBackend.vcsStashApply(dir, index, opts?.pop) : undefined,
+        fallback?.stashApply ? () => fallback.stashApply!(dir, index, opts) : undefined,
+      ),
+    stashDrop: async (dir, index) =>
+      mutation(
+        "git.stashDrop",
+        [dir, index],
+        directBackend ? () => directBackend.vcsStashDrop(dir, index) : undefined,
+        fallback?.stashDrop ? () => fallback.stashDrop!(dir, index) : undefined,
       ),
   };
 }
