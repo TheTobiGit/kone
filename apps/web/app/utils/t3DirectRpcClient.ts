@@ -27,6 +27,7 @@ export type T3DirectRpcClientOptions = {
 export type T3DirectRpcClient = {
   call: (tag: string, payload: Wire) => Promise<Wire>;
   subscribe: (tag: string, payload: Wire, onValues: (values: Wire[]) => void) => Promise<number>;
+  unsubscribe: (id: number) => void;
   close: () => void;
 };
 
@@ -163,6 +164,14 @@ export function createT3DirectRpcClient(options: T3DirectRpcClientOptions): T3Di
       subscriptions.set(id, subscription);
       sendSubscription(id, subscription, true);
       return id;
+    },
+    unsubscribe: (id) => {
+      if (!subscriptions.delete(id)) return;
+      pending.delete(id);
+      // The effect-rpc websocket protocol ends a streaming request with an
+      // Interrupt frame; the server then drops the subscriber (and with the
+      // last one, the repo's fs-watch refresh loop).
+      socket?.send(JSON.stringify({ _tag: "Interrupt", requestId: id }));
     },
     close: () => {
       closed = true;

@@ -296,7 +296,8 @@ type GitBridgedKeys =
   | "stashes"
   | "stashPush"
   | "stashApply"
-  | "stashDrop";
+  | "stashDrop"
+  | "watchStatus";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
 export function createT3GitApi(
@@ -569,6 +570,18 @@ export function createT3GitApi(
         directBackend ? () => directBackend.vcsStashDrop(dir, index) : undefined,
         fallback?.stashDrop ? () => fallback.stashDrop!(dir, index) : undefined,
       ),
+    // Live invalidation is direct-only: callbacks cannot stream through the daemon's
+    // request/response transport. Without a direct backend the legacy Electron fs
+    // watcher (or the browser's no-op) keeps its current behavior unchanged.
+    watchStatus: (dir, cb) => {
+      if (!directBackend) return fallback?.watchStatus ? fallback.watchStatus(dir, cb) : () => {};
+      return directBackend.watchVcsStatus(dir, (status) => {
+        if (status !== null) {
+          // SAFETY: the server module emits kone's exact GitStatus shape by design.
+          cb(status as GitStatus);
+        }
+      });
+    },
   };
 }
 

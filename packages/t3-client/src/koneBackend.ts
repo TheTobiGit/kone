@@ -36,6 +36,7 @@ type SessionRecord = {
 export type T3KoneBackendRpc = {
   call: (tag: string, payload: Wire) => Promise<Wire>;
   subscribe: (tag: string, payload: Wire, onValues: (values: Wire[]) => void) => Promise<number | string>;
+  unsubscribe?: (id: number | string) => void;
 };
 
 export type T3KoneBackendOptions = {
@@ -2908,6 +2909,45 @@ export class T3KoneBackend {
 
   async vcsStashDrop(dir: string, index: number): Promise<Wire> {
     return asObject(await this.rpc.call("kone.vcsStashDrop", { cwd: this.vcsCwd(dir), index }));
+  }
+
+  /** Live status invalidation rides the canonical broadcaster as a trigger: the thin
+   * stream payload is deliberately omitted and any stream event re-reads the rich
+   * kone.vcsStatus surface, debounced so a burst of fs events costs one read. */
+  watchVcsStatus(dir: string, cb: (status: Wire | null) => void): () => void {
+    const cwd = this.vcsCwd(dir);
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let subscriptionId: number | string | undefined;
+    const refresh = async (): Promise<void> => {
+      if (stopped) return;
+      try {
+        const result = await this.rpc.call("kone.vcsStatus", { cwd });
+        if (!stopped) cb(result === null ? null : asObject(result));
+      } catch {
+        // A dropped read is not terminal — the next stream event re-reads.
+      }
+    };
+    const schedule = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = undefined;
+        void refresh();
+      }, 250);
+    };
+    void this.rpc
+      .subscribe("subscribeVcsStatus", { cwd, omitWorkingTreeFiles: true }, () => schedule())
+      .then((id) => {
+        if (stopped) this.rpc.unsubscribe?.(id);
+        else subscriptionId = id;
+      })
+      .catch(() => {});
+    void refresh();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) clearTimeout(timer);
+      if (subscriptionId !== undefined) this.rpc.unsubscribe?.(subscriptionId);
+    };
   }
 
   async previewTurnCheckpoint(threadId: string, turnId: string): Promise<Wire> {
