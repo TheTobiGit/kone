@@ -659,6 +659,16 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.vcsCommit(text(args[0]), asObject(args[1]));
       case "git.push":
         return await this.vcsPush(text(args[0]), asObject(args[1]));
+      case "git.commitDetail":
+        return await this.vcsCommitDetail(text(args[0]), text(args[1]));
+      case "git.commitDiff":
+        return await this.vcsCommitDiff(text(args[0]), text(args[1]), text(args[2]));
+      case "git.branchCompare":
+        return await this.vcsBranchCompare(text(args[0]), text(args[1]), args[2] === true);
+      case "git.contributors":
+        return await this.vcsContributors(text(args[0]));
+      case "git.remotes":
+        return await this.vcsRemotes(text(args[0]));
       case "agent.previewTurnCheckpoint":
         return await this.previewTurnCheckpoint(text(args[0]), text(args[1]));
       case "agent.revertTurnCheckpoint":

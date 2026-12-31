@@ -2811,6 +2811,33 @@ export class T3KoneBackend {
     );
   }
 
+  async vcsCommitDetail(dir: string, hash: string): Promise<Wire | null> {
+    const result = await this.rpc.call("kone.vcsCommitDetail", { cwd: this.vcsCwd(dir), hash });
+    return result === null ? null : asObject(result);
+  }
+
+  async vcsCommitDiff(dir: string, hash: string, path: string): Promise<Wire | null> {
+    const result = await this.rpc.call("kone.vcsCommitDiff", { cwd: this.vcsCwd(dir), hash, path });
+    return result === null ? null : asObject(result);
+  }
+
+  async vcsBranchCompare(dir: string, name: string, remote: boolean): Promise<Wire | null> {
+    const result = await this.rpc.call("kone.vcsBranchCompare", {
+      cwd: this.vcsCwd(dir),
+      name,
+      remote,
+    });
+    return result === null ? null : asObject(result);
+  }
+
+  async vcsContributors(dir: string): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsContributors", { cwd: this.vcsCwd(dir) }));
+  }
+
+  async vcsRemotes(dir: string): Promise<Wire[]> {
+    return asArray(await this.rpc.call("kone.vcsRemotes", { cwd: this.vcsCwd(dir) })).map(asObject);
+  }
+
   async previewTurnCheckpoint(threadId: string, turnId: string): Promise<Wire> {
     // kone turns are canonical runs one-to-one, so the turn id is the run id.
     // The additive kone.checkpoints module resolves the pre-turn snapshot and

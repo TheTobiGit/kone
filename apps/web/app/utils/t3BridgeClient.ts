@@ -278,7 +278,12 @@ type GitBridgedKeys =
   | "unstage"
   | "discard"
   | "commit"
-  | "push";
+  | "push"
+  | "commitDetail"
+  | "commitDiff"
+  | "branchCompare"
+  | "contributors"
+  | "remotes";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
 export function createT3GitApi(
@@ -394,6 +399,69 @@ export function createT3GitApi(
         [dir, opts],
         directBackend ? () => directBackend.vcsPush(dir, opts) : undefined,
         fallback?.push ? () => fallback.push!(dir, opts) : undefined,
+      ),
+    commitDetail: async (dir, hash) =>
+      route(
+        "git.commitDetail",
+        [dir, hash],
+        // SAFETY: the server module emits kone's exact GitCommitDetail shape by design.
+        directBackend ? async () => (await directBackend.vcsCommitDetail(dir, hash)) as GitCommitDetail | null : undefined,
+        fallback?.commitDetail ? () => fallback.commitDetail!(dir, hash) : undefined,
+      ),
+    commitDiff: async (dir, hash, path) =>
+      route(
+        "git.commitDiff",
+        [dir, hash, path],
+        // SAFETY: the server module emits kone's exact GitFileDiff shape by design.
+        directBackend ? async () => (await directBackend.vcsCommitDiff(dir, hash, path)) as GitFileDiff | null : undefined,
+        fallback?.commitDiff ? () => fallback.commitDiff!(dir, hash, path) : undefined,
+      ),
+    branchCompare: async (dir, name, remote) =>
+      route(
+        "git.branchCompare",
+        [dir, name, remote],
+        // SAFETY: the server module emits kone's exact GitBranchCompare shape by design.
+        directBackend ? async () => (await directBackend.vcsBranchCompare(dir, name, remote)) as GitBranchCompare | null : undefined,
+        fallback?.branchCompare ? () => fallback.branchCompare!(dir, name, remote) : undefined,
+      ),
+    contributors: async (dir) => {
+      // The server answers the slim wire shape ({name, email, commits} rows); both
+      // transport paths map it onto GitContributors here, after routing, so the
+      // daemon and direct paths cannot drift apart.
+      type ContributorsWire = { people?: Array<{ name: string; email: string | null; commits: number }>; total?: number };
+      const fromWire = (wire: ContributorsWire): GitContributors => {
+        return {
+          source: "git",
+          // git's own shortlog list carries no GitHub identity — logins and
+          // avatars stay null exactly like the legacy git-sourced list.
+          people: (wire.people ?? []).map((person) => ({ ...person, login: null, avatarDataUrl: null })),
+          total: wire.total ?? 0,
+        };
+      };
+      // SAFETY: both canonical transport paths answer the contracted
+      // kone.vcsContributors {people, total} wire shape; the daemon forwards the
+      // server response unmodified.
+      const serverRead = () =>
+        route<ContributorsWire>(
+          "git.contributors",
+          [dir],
+          directBackend ? async () => (await directBackend.vcsContributors(dir)) as ContributorsWire : undefined,
+          undefined,
+        );
+      if (!fallback?.contributors) return fromWire(await serverRead());
+      try {
+        return fromWire(await serverRead());
+      } catch {
+        return fallback.contributors(dir);
+      }
+    },
+    remotes: async (dir) =>
+      route(
+        "git.remotes",
+        [dir],
+        // SAFETY: the server module emits kone's exact GitRemote shape by design.
+        directBackend ? async () => (await directBackend.vcsRemotes(dir)) as GitRemote[] : undefined,
+        fallback?.remotes ? () => fallback.remotes!(dir) : undefined,
       ),
   };
 }
