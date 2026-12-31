@@ -7,9 +7,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, net, protocol, shell } from "electron";
 import { z } from "zod";
 
-import { getAgentService, prepareQuitResumeForQuit, registerAgentIpc, shutdownAgents } from "./agent/agent-ipc.js";
-import { getConversationStore } from "@kone/agent-core/ConversationStore.js";
-import { setUserDataDir } from "@kone/agent-core/userDataDir.js";
 import { resolveAppProtocolPath } from "./appProtocol.js";
 import { installMainLog } from "./mainLog.js";
 import { resolveAttachmentProtocolPath } from "./attachmentProtocol.js";
@@ -36,10 +33,6 @@ import {
   RENDERER_RECOVERY_WINDOW_MS,
 } from "./windowState.js";
 
-// The agent layer takes its state directory by injection rather than importing
-// electron itself, so main resolves it once here — before any store is touched.
-// (`userData` is available pre-`whenReady`.)
-setUserDataDir(app.getPath("userData"));
 // Before anything else can log: what the main process prints is otherwise
 // kept nowhere, and a failure in it leaves nothing to read afterwards.
 installMainLog({ dir: path.join(app.getPath("userData"), "logs") });
@@ -255,10 +248,10 @@ type LocalImageGrantInput = z.infer<typeof LocalImageGrantInput>;
 
 function registerLocalImageProtocol() {
   const localImageGrants = createLocalImageGrants({
-    threadCwd: (threadId) => {
-      const store = getConversationStore();
-      return store.threadWorkspace(threadId)?.worktreePath ?? store.threadProjectPath(threadId);
-    },
+    // The agent-core store that resolved thread working directories is deleted
+    // (the T3 server owns threads now); thread-scoped local-image grants no
+    // longer resolve. Logo/asset reads flow through the canonical server.
+    threadCwd: () => null,
   });
 
   protocol.handle("local-image", async (request) => {
@@ -304,10 +297,6 @@ function registerIpc() {
 
   // Host-machine facts (the signed-in account's username, …).
   registerSystemIpc();
-
-  // Agent layer: discover the user's installed agent CLIs and drive them
-  // (Codex first). Streams runtime events on the "agent:event" channel.
-  registerAgentIpc();
 
   // Integrated terminal: node-pty shells, streamed on "terminal:event".
   registerTerminalIpc();
@@ -434,9 +423,6 @@ async function createWindow() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.setBackgroundThrottling(true);
     mainWindow.show();
-    setTimeout(() => {
-      void getAgentService().warm().catch(() => {});
-    }, 250);
   });
 
   // Window-open and in-window navigations must use the same http(s)-only gate
@@ -564,17 +550,7 @@ if (gotSingleInstanceLock) {
     teardownStarted = true;
     cancelAllClones();
     void (async () => {
-      // Durable quit-resume first: snapshot genuinely in-flight turns to disk
-      // so the next launch can continue them, then interrupt those turns. The
-      // record must be durable before the process starts dying; a failed write
-      // falls back to a plain interrupt-and-quit inside. Bounded by the same
-      // hard stop as the teardown below.
-      try {
-        await prepareQuitResumeForQuit();
-      } catch (err) {
-        console.error("[main] quit-resume prepare failed:", err);
-      }
-      const teardown = Promise.allSettled([shutdownAgents(), shutdownTerminals()]);
+      const teardown = Promise.allSettled([shutdownTerminals()]);
       const hardStop = new Promise<void>((resolve) =>
         setTimeout(resolve, QUIT_TEARDOWN_TIMEOUT_MS),
       );

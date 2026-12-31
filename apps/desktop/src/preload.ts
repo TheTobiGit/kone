@@ -1,99 +1,6 @@
 import { contextBridge, ipcRenderer, webFrame, type IpcRendererEvent } from "electron";
 
-import type { QueuedTurnEditPatch } from "@kone/agent-core/conversationStoreTypes.js";
 
-import type {
-  ConversationSearchHit,
-  ConversationSearchOptions,
-  QueuedTurnRow,
-  StoredThreadPage,
-  TurnCheckpointRecord,
-} from "@kone/agent-core/ConversationStore.js";
-import type { AgentInventory, InvokableSkill } from "@kone/agent-core/inventory/types.js";
-import type { SkillDetail } from "@kone/agent-core/inventory/skillDetail.js";
-import type { FrontmatterEdit, MutateResult } from "@kone/agent-core/inventory/skillMutate.js";
-import type {
-  SkillStateQuery,
-  SkillStateResult,
-  StateWriteResult,
-  WritableSkillState,
-} from "@kone/agent-core/inventory/skillState.js";
-import type { InternalSkillsSettings } from "@kone/agent-core/skillsSettings.js";
-import type { QuotaCapableProvider } from "@kone/agent-core/quota/index.js";
-import type { QuotaProviderReport } from "@kone/agent-core/quota/types.js";
-import type { AgentUsageReport, UsageRange } from "@kone/agent-core/usage/report.js";
-import type { ThreadExportOutcome } from "@kone/agent-core/threadExport.js";
-import type {
-  RegenerateThreadTitleResult,
-  SetThreadPullRequestResult,
-} from "@kone/agent-core/AgentService.js";
-import type {
-  ThreadPullRequestLink,
-  ThreadPullRequestLinkInput,
-} from "@kone/agent-core/threadPullRequest.js";
-import type { WorktreeSetupSnapshot } from "@kone/agent-core/worktreeSetup.js";
-import type { InboxEntry } from "@kone/agent-core/inboxView.js";
-import type { BoardView } from "@kone/agent-core/boardView.js";
-import type { TurnTraceRecord } from "@kone/agent-core/turnTraces.js";
-import type { KoneTaskList } from "@kone/protocol/kone-tasks";
-import type {
-  ThreadExportDialogResult,
-  ThreadExportFormat,
-} from "@kone/protocol/thread-export";
-import type {
-  ApprovalDecision,
-  ChatAttachment,
-  CompactThreadResult,
-  CompactionRecord,
-  ContinuationLink,
-  CreateHandoffInput,
-  CreateHandoffResult,
-  CreateSideChatInput,
-  CreateSideChatResult,
-  ForkThreadAtBlockInput,
-  ForkThreadAtBlockResult,
-  ForkThreadAtTurnResult,
-  HandInInput,
-  HandInRecord,
-  HandInResult,
-  InteractionMode,
-  GlobalProviderSettingsPatch,
-  LegacyRendererProviderSettings,
-  ModelDescriptor,
-  PreviewTurnCheckpointResult,
-  ProfileStats,
-  ProviderBinaryCheckResult,
-  ProviderSurfaceSnapshot,
-  ProviderConfig,
-  ProviderKind,
-  ProviderMaintenance,
-  ProviderModelsRefreshResult,
-  ProviderSettingsMap,
-  ProviderSettingsSnapshot,
-  ProviderSignInCommand,
-  ProviderSignInStartInput,
-  ProviderStatus,
-  ProviderUpdateResult,
-  RevertTurnCheckpointResult,
-  RewindConversationOnlyInput,
-  RuntimeEvent,
-  SendTurnInput,
-  Session,
-  SessionStartInput,
-  SpawnedThread,
-  StoredThread,
-  StoredThreadMeta,
-  ThreadArchiveResult,
-  TurnStartResult,
-  UploadAttachmentInput,
-  UserInputAnswers,
-  UserInputAnswerAttachments,
-  UserInputRespondResult,
-} from "@kone/agent-core/index.js";
-import type { AgentEventFrame } from "@kone/agent-core/eventSubscriptions.js";
-import type { TurnSelection } from "@kone/agent-core/selection.js";
-import type { ProviderModelOptionsRecord } from "@kone/agent-core/store/providerModelOptions.js";
-import type { ModelChangeRecord } from "@kone/agent-core/store/modelChanges.js";
 import type {
   TerminalAckInput,
   TerminalCloseInput,
@@ -104,7 +11,6 @@ import type {
   TerminalSessionSnapshot,
   TerminalWriteInput,
 } from "./modules/terminal/index.js";
-import type { ProviderSignInStart } from "./agent/providerSignInIpc.js";
 import type { JevRouteInput, JevRouteResult, JevStatus } from "./modules/jev/index.js";
 import type { AvatarFetchInput, AvatarFetchResult } from "./modules/avatars/index.js";
 import type { AppearancePush, ThemeMode } from "./modules/system/system.js";
@@ -157,31 +63,6 @@ import type {
   GitHubStatus,
   GitHubUser,
 } from "./modules/git/index.js";
-
-// One ipcRenderer listener for the agent event stream, fanned out to a JS
-// set of callbacks. Many subscribers share one renderer — one thread per
-// ConversationThread plus singletons — so per-consumer ipcRenderer.on would
-// trip the default max-listener warning and cost a subscribe round-trip each.
-// A set keeps the fan-out local: one subscribe on the first callback, one
-// unsubscribe on the last removal.
-type AgentEventCallback = (event: RuntimeEvent) => void;
-const agentEventCallbacks = new Set<AgentEventCallback>();
-let agentEventListening = false;
-function ensureAgentEventListening(): void {
-  if (agentEventListening) return;
-  agentEventListening = true;
-  ipcRenderer.on("agent:event", (_event: IpcRendererEvent, frame: AgentEventFrame) => {
-    const callbacks = [...agentEventCallbacks];
-    if (Array.isArray(frame)) {
-      for (const event of frame) {
-        for (const cb of callbacks) cb(event);
-      }
-    } else {
-      for (const cb of callbacks) cb(frame);
-    }
-  });
-  void ipcRenderer.invoke("agent:subscribe");
-}
 
 // The terminal event stream gets the same fan-out contract. It matters more
 // here: unsubscribing on ANY detach tells the main process to stop sending to
@@ -482,473 +363,125 @@ const api = {
     },
   },
   agent: {
-    // The last known provider surface off the main process's disk cache — no
-    // CLI is spawned, so this resolves immediately and lets the picker be real
-    // at app open instead of merely populated.
-    surface: (): Promise<ProviderSurfaceSnapshot> => ipcRenderer.invoke("agent:surface"),
-    // Ask the main process to re-probe everything in the background.
-    warm: (): Promise<void> => ipcRenderer.invoke("agent:warm"),
-    // Probe which agent CLIs are installed + logged in on this machine.
-    discover: (): Promise<ProviderStatus[]> => ipcRenderer.invoke("agent:discover"),
-    // Provider health that changed on its own — a background re-probe, a CLI the
-    // user just signed into. Push-only and machine-wide, so unlike onEvent there
-    // is no subscribe round-trip: the main process sends to every window.
-    onProvidersChanged: (cb: (statuses: ProviderStatus[]) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, statuses: ProviderStatus[]) => cb(statuses);
-      ipcRenderer.on("agent:providers-changed", listener);
-      return () => ipcRenderer.removeListener("agent:providers-changed", listener);
-    },
-    onModelsChanged: (cb: (provider: ProviderKind, models: ModelDescriptor[]) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, provider: ProviderKind, models: ModelDescriptor[]) => cb(provider, models);
-      ipcRenderer.on("agent:models-changed", listener);
-      return () => ipcRenderer.removeListener("agent:models-changed", listener);
-    },
-    models: (provider: ProviderKind): Promise<ModelDescriptor[]> =>
-      ipcRenderer.invoke("agent:models", provider),
-    // Per-provider install settings (custom CLI binary path, …). Read once on
-    // app open; writing one provider persists the whole map and re-points its
-    // live adapter, and resolves to the updated full map.
-    getSettings: (): Promise<ProviderSettingsMap> => ipcRenderer.invoke("agent:get-settings"),
-    setSettings: (provider: ProviderKind, config: ProviderConfig): Promise<ProviderSettingsMap> =>
-      ipcRenderer.invoke("agent:set-settings", provider, config),
-    /** Merge only the given fields onto the provider's current entry in main;
-     *  an `undefined` value clears that field. */
-    patchSettings: (provider: ProviderKind, patch: ProviderConfig): Promise<ProviderSettingsSnapshot> =>
-      ipcRenderer.invoke("agent:patch-settings", provider, patch),
-    patchGlobalSettings: (patch: GlobalProviderSettingsPatch): Promise<ProviderSettingsSnapshot> =>
-      ipcRenderer.invoke("agent:patch-global-settings", patch),
-    checkProviderBinary: (provider: ProviderKind, binaryPath?: string): Promise<ProviderBinaryCheckResult> =>
-      ipcRenderer.invoke("agent:check-provider-binary", provider, binaryPath),
-    refreshModels: (provider: ProviderKind): Promise<ProviderModelsRefreshResult> =>
-      ipcRenderer.invoke("agent:refresh-models", provider),
-    checkProvider: (provider: ProviderKind): Promise<ProviderStatus> =>
-      ipcRenderer.invoke("agent:check-provider", provider),
-    /** The whole settings store plus its revision — the renderer mirrors this
-     *  instead of keeping a copy of its own. */
-    getSettingsSnapshot: (): Promise<ProviderSettingsSnapshot> =>
-      ipcRenderer.invoke("agent:settings-snapshot"),
-    /** Hand the store the values the old renderer kept in localStorage; it
-     *  imports them once and resolves to the resulting snapshot. */
-    importLegacySettings: (
-      legacy: LegacyRendererProviderSettings,
-    ): Promise<ProviderSettingsSnapshot> =>
-      ipcRenderer.invoke("agent:import-legacy-settings", legacy),
-    /** Settings changed in the main process — this window's write or another
-     *  window's. Machine-wide push; returns an unsubscribe fn. */
-    onSettingsChanged: (
-      cb: (snapshot: ProviderSettingsSnapshot) => void,
-    ): (() => void) => {
-      const listener = (_event: IpcRendererEvent, snapshot: ProviderSettingsSnapshot) =>
-        cb(snapshot);
-      ipcRenderer.on("agent:settings-changed", listener);
-      return () => ipcRenderer.removeListener("agent:settings-changed", listener);
-    },
-    /** The provider's handoff history cap in tokens (its own getter/setter so a
-     *  settings surface can read/write just the number; the setter merges). */
-    // How each provider's CLI is installed, and whether a newer one exists.
-    // `checkLatest` is the network half — the settings pane asks for it when the
-    // user is looking; nothing else in the app does.
-    maintenance: (options?: {
-      checkLatest?: boolean;
-      force?: boolean;
-    }): Promise<ProviderMaintenance[]> => ipcRenderer.invoke("agent:provider-maintenance", options),
-    // Run the update through whichever channel installed the CLI, then re-probe.
-    updateProvider: (provider: ProviderKind): Promise<ProviderUpdateResult> =>
-      ipcRenderer.invoke("agent:update-provider", provider),
-    // Session lifecycle — these resolve when the turn is *accepted*; the actual
-    // output arrives on the agent:event stream (subscribe via onEvent).
-    startSession: (input: SessionStartInput): Promise<Session> =>
-      ipcRenderer.invoke("agent:start-session", input),
-    /** Back out of a worktree still being built. Does not interrupt git — what
-     *  the creation produces is removed once it finishes. */
-    cancelWorkspace: (threadId: string): Promise<void> =>
-      ipcRenderer.invoke("agent:cancel-workspace", threadId),
-    // Persist an attachment's bytes to disk; resolves to the bytes-free
-    // ChatAttachment the composer then carries on its next turn.
-    uploadAttachment: (input: UploadAttachmentInput): Promise<ChatAttachment> =>
-      ipcRenderer.invoke("agent:upload-attachment", input),
-    /** Forget an uploaded file that was never sent with an answer. */
-    discardAttachment: (threadId: string, attachmentId: string): Promise<boolean> =>
-      ipcRenderer.invoke("agent:discard-attachment", threadId, attachmentId),
-    // T3-backed attachments can mint a remote byte URL; the original local
-    // attachment store has no remote URL, so its fallback is simply null.
-    getAttachmentUrl: (): Promise<string | null> => Promise.resolve(null),
-    getAttachmentPath: (attachmentId: string): Promise<string | null> =>
-      ipcRenderer.invoke("agent:get-attachment-path", attachmentId),
-    showAttachmentInFolder: (attachmentId: string): Promise<boolean> =>
-      ipcRenderer.invoke("agent:show-attachment-in-folder", attachmentId),
-    readVisualSource: (attachmentId: string): Promise<string | null> =>
-      ipcRenderer.invoke("agent:read-visual-source", attachmentId),
-    sendTurn: (input: SendTurnInput): Promise<TurnStartResult> =>
-      ipcRenderer.invoke("agent:send-turn", input),
-    // Trigger context compaction for a thread; resolves once the provider has
-    // compacted and the "compacted" boundary has been observed (or
-    // synthesized) — output flows through onEvent.
-    compactThread: (threadId: string): Promise<CompactThreadResult> =>
-      ipcRenderer.invoke("agent:compact-thread", threadId),
-    // Fork a side chat off a source thread (docs/side-chat-design.md). The
-    // renderer mints the thread id; a replayed id resolves "exists".
-    createSideChat: (input: CreateSideChatInput): Promise<CreateSideChatResult> =>
-      ipcRenderer.invoke("agent:create-side-chat", input),
-    // Hand a thread to another provider/model. The renderer mints the thread
-    // id; a replayed id resolves "exists".
-    createHandoff: (input: CreateHandoffInput): Promise<CreateHandoffResult> =>
-      ipcRenderer.invoke("agent:create-handoff", input),
-    // Hand a live thread to another provider/model without leaving it — the
-    // thread id and transcript survive; only the session underneath changes.
-    handIn: (input: HandInInput): Promise<HandInResult> =>
-      ipcRenderer.invoke("agent:hand-in", input),
-    // Edit-and-resend of an earlier user message: fork the thread at that
-    // block (the source is never mutated) and dispatch the fork's first turn
-    // from the edited text. The renderer mints the fork's ids; a replayed
-    // creation resolves "exists" without dispatching twice.
-    forkThreadAtBlock: (input: ForkThreadAtBlockInput): Promise<ForkThreadAtBlockResult> =>
-      ipcRenderer.invoke("agent:fork-thread-at-block", input),
-    // Conversation-only rewind: continue a finished turn in a new thread
-    // without touching files and without starting a session — the new thread
-    // waits for the user's first message. The renderer mints the ids; a
-    // replayed creation resolves "exists".
-    rewindConversationOnly: (
-      input: RewindConversationOnlyInput,
-    ): Promise<ForkThreadAtTurnResult> =>
-      ipcRenderer.invoke("agent:rewind-conversation-only", input),
-    interrupt: (threadId: string): Promise<void> =>
-      ipcRenderer.invoke("agent:interrupt", threadId),
-    // The user's Stop: an interrupt that also settles the work the thread
-    // handed off (its workers stop; its working delegates await its decision).
-    stop: (threadId: string): Promise<void> =>
-      ipcRenderer.invoke("agent:stop", threadId),
-    // Stop a thread and everything working under it, asking no decisions —
-    // the "Stop everything" choice next to an ordinary stop.
-    stopChain: (threadId: string): Promise<string[]> =>
-      ipcRenderer.invoke("agent:stop-chain", threadId),
-    stopSession: (threadId: string): Promise<void> =>
-      ipcRenderer.invoke("agent:stop-session", threadId),
-    respond: (
-      threadId: string,
-      requestId: string,
-      decision: ApprovalDecision,
-    ): Promise<void> => ipcRenderer.invoke("agent:respond-approval", threadId, requestId, decision),
-    respondUserInput: (
-      threadId: string,
-      requestId: string,
-      answers: UserInputAnswers,
-      attachments?: UserInputAnswerAttachments,
-    ): Promise<UserInputRespondResult> =>
-      ipcRenderer.invoke("agent:respond-user-input", threadId, requestId, answers, attachments),
-    stopSubagent: (threadId: string, toolUseId: string): Promise<void> =>
-      ipcRenderer.invoke("agent:stop-subagent", threadId, toolUseId),
-    steerSubagent: (threadId: string, toolUseId: string, message: string): Promise<void> =>
-      ipcRenderer.invoke("agent:steer-subagent", threadId, toolUseId, message),
-    // Durable turn queue + steering: a follow-up sent while a turn runs is
-    // durably enqueued and auto-promoted on settlement. List the thread's
-    // active queue, drop one entry (cancels with reason "user"), or steer a
-    // mid-turn message into the live turn (falls back to the queue when the
-    // provider has no live-steer channel).
-    // An agent's inbox: what waits for it, and what it has seen (newest
-    // first). thread.inbox-changed on the event stream says when to re-read.
-    inboxList: (threadId: string): Promise<InboxEntry[]> => ipcRenderer.invoke("agent:inbox:list", threadId),
-    inboxHistory: (threadId: string, limit?: number): Promise<InboxEntry[]> =>
-      ipcRenderer.invoke("agent:inbox:history", threadId, limit),
-    // A project's crew boards (brief, members, live rules, status rows).
-    // board.updated on the event stream says when to re-read.
-    boardsList: (projectPath: string): Promise<BoardView[]> => ipcRenderer.invoke("agent:boards:list", projectPath),
-    // A thread's kone task list. thread.tasks-updated carries later changes.
-    taskList: (threadId: string): Promise<KoneTaskList | null> => ipcRenderer.invoke("agent:tasks:get", threadId),
-    queuedTurns: (threadId: string): Promise<QueuedTurnRow[]> =>
-      ipcRenderer.invoke("agent:queued-turns", threadId),
-    cancelQueuedTurn: (threadId: string, queueId: string): Promise<boolean> =>
-      ipcRenderer.invoke("agent:queue-cancel", threadId, queueId),
-    reorderQueuedTurns: (threadId: string, queueIds: string[]): Promise<boolean> =>
-      ipcRenderer.invoke("agent:queue-reorder", threadId, queueIds),
-    // Edit a waiting row in place; position is kept. The new words come back on
-    // turn.queued-updated.
-    editQueuedTurn: (
-      threadId: string,
-      queueId: string,
-      patch: QueuedTurnEditPatch,
-    ): Promise<boolean> => ipcRenderer.invoke("agent:queue-edit", threadId, queueId, patch),
-    // Deliver one queued row now with the settings it was queued with; the
-    // row stays in the queue unless the provider takes it.
-    sendQueuedTurnNow: (threadId: string, queueId: string): Promise<boolean> =>
-      ipcRenderer.invoke("agent:queue-send-now", threadId, queueId),
-    steerTurn: (input: SendTurnInput): Promise<TurnStartResult> =>
-      ipcRenderer.invoke("agent:steer-turn", input),
-    // Interrupt now: end the turn a steer is waiting on without waiting for
-    // its tool call to finish.
-    interruptStepWaitNow: (threadId: string, waitId: string): Promise<boolean> =>
-      ipcRenderer.invoke("agent:steer-interrupt-now", threadId, waitId),
-    // Pre-turn repository snapshots for a thread (oldest first); the preview
-    // names what restoring one would change; the revert restores it — refusing
-    // with `dirty` plus the exact file lists unless `force` confirms them.
-    turnCheckpoints: (threadId: string): Promise<TurnCheckpointRecord[]> =>
-      ipcRenderer.invoke("agent:turn-checkpoints", threadId),
-    previewTurnCheckpoint: (
-      threadId: string,
-      turnId: string,
-    ): Promise<PreviewTurnCheckpointResult> =>
-      ipcRenderer.invoke("agent:preview-turn-checkpoint", threadId, turnId),
-    revertTurnCheckpoint: (
-      threadId: string,
-      turnId: string,
-      force?: boolean,
-    ): Promise<RevertTurnCheckpointResult> =>
-      ipcRenderer.invoke("agent:revert-turn-checkpoint", threadId, turnId, force),
-    spawnChildren: (threadId: string): Promise<SpawnedThread[]> =>
-      ipcRenderer.invoke("agent:spawn-children", threadId),
-    spawnChildrenPage: (
-      threadId: string,
-      options?: { limit?: number; cursor?: string | null },
-    ): Promise<{ items: StoredThreadMeta[]; total: number; nextCursor: string | null }> =>
-      ipcRenderer.invoke("agent:spawn-children-page", threadId, options),
-    // Persisted conversation history (read-only): rehydrate a project's last
-    // thread on open, or list past ones. Null when nothing is stored yet.
+    // The control plane is server-owned in canonical mode. These methods are
+    // wrap-target stubs for the override seam: bridged implementations install
+    // over them, and anything still uncovered fails loudly rather than silently
+    // drifting onto legacy behavior.
+    surface: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    warm: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    discover: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    onProvidersChanged: (): (() => void) => () => {},
+    onModelsChanged: (): (() => void) => () => {},
+    models: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    getSettings: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    setSettings: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    patchSettings: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    patchGlobalSettings: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    checkProviderBinary: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    refreshModels: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    checkProvider: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    getSettingsSnapshot: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    importLegacySettings: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    onSettingsChanged: (): (() => void) => () => {},
+    maintenance: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    updateProvider: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    startSession: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    cancelWorkspace: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    uploadAttachment: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    discardAttachment: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    getAttachmentUrl: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    getAttachmentPath: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    showAttachmentInFolder: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    readVisualSource: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    sendTurn: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    compactThread: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    createSideChat: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    createHandoff: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    handIn: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    forkThreadAtBlock: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    rewindConversationOnly: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    interrupt: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    stop: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    stopChain: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    stopSession: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    respond: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    respondUserInput: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    stopSubagent: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    steerSubagent: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    inboxList: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    inboxHistory: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    boardsList: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    taskList: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    queuedTurns: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    cancelQueuedTurn: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    reorderQueuedTurns: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    editQueuedTurn: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    sendQueuedTurnNow: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    steerTurn: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    interruptStepWaitNow: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    turnCheckpoints: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    previewTurnCheckpoint: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    revertTurnCheckpoint: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    spawnChildren: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    spawnChildrenPage: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    setThreadSelection: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    setPendingSelection: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    providerModelOptions: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    setProviderModelOptions: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    renameThread: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    regenerateThreadTitle: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    linkThreadPullRequest: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    unlinkThreadPullRequest: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    threadPullRequestLink: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    getProjectScript: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    setProjectScript: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    worktreeSetup: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    moveThreadToWorktree: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    pickExportPath: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    exportThread: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+    onEvent: (): (() => void) => () => {},
     history: {
-      latest: (projectPath: string): Promise<StoredThreadMeta | null> =>
-        ipcRenderer.invoke("agent:history-latest", projectPath),
-      thread: (threadId: string): Promise<StoredThread | null> =>
-        ipcRenderer.invoke("agent:history-thread", threadId),
-      compactions: (threadId: string): Promise<CompactionRecord[]> =>
-        ipcRenderer.invoke("agent:history-compactions", threadId),
-      // Every turn's trace on a thread, oldest first: tokens, cost and who
-      // answered.
-      turnTraces: (threadId: string): Promise<TurnTraceRecord[]> =>
-        ipcRenderer.invoke("agent:history-turn-traces", threadId),
-      // Continuation links leaving a source thread, oldest first — the
-      // timeline's "Handed to" markers.
-      continuationsFromSource: (sourceThreadId: string): Promise<ContinuationLink[]> =>
-        ipcRenderer.invoke("agent:history-continuations", sourceThreadId),
-      // Every time this thread changed hands, oldest first — the timeline's
-      // "changed hands" markers.
-      handInsForThread: (threadId: string): Promise<HandInRecord[]> =>
-        ipcRenderer.invoke("agent:history-hand-ins", threadId),
-      // Same-provider model/knob changes between turns, oldest first — the
-      // timeline's model-change marks.
-      modelChangesForThread: (threadId: string): Promise<ModelChangeRecord[]> =>
-        ipcRenderer.invoke("agent:history-model-changes", threadId),
-      // Windowed thread read (user-anchored keyset pages): first page when no
-      // cursor is given; pass `nextCursor` back verbatim for the next strictly
-      // older page. Null when the thread is missing. The renderer treats the
-      // cursor as opaque.
-      threadPage: (
-        threadId: string,
-        options?: { limit?: number; cursor?: string },
-      ): Promise<StoredThreadPage | null> =>
-        ipcRenderer.invoke("agent:history-thread-page", threadId, options),
-      list: (
-        projectPath: string,
-        options?: { archived?: boolean },
-      ): Promise<StoredThreadMeta[]> =>
-        ipcRenderer.invoke("agent:history-list", projectPath, options),
-      // Full-text search over stored conversation text (user prompts + turn
-      // items), ranked with a snippet per hit. Global, or scoped to one
-      // thread via options.threadId. Empty input answers empty.
-      search: (query: string, options?: ConversationSearchOptions): Promise<ConversationSearchHit[]> =>
-        ipcRenderer.invoke("agent:search-conversations", query, options),
-      // Hide a thread from the recent list (recoverable), or destroy it outright.
-      // Hides (or restores) a thread and its spawned subtree. Returns the
-      // store's outcome — a busy refusal (a spawned descendant mid-turn) comes
-      // back so the surface that asked can keep its row instead of guessing.
-      archive: (threadId: string, archived: boolean): Promise<ThreadArchiveResult> =>
-        ipcRenderer.invoke("agent:history-archive", threadId, archived),
-      remove: (threadId: string): Promise<void> =>
-        ipcRenderer.invoke("agent:history-delete", threadId),
-      // Pin state lives in the DB (not browser localStorage) — a pinned thread
-      // follows the thread across profiles.
-      setPinned: (threadId: string, pinned: boolean): Promise<void> =>
-        ipcRenderer.invoke("agent:set-pinned", threadId, pinned),
-      listThreadReferences: (ownerThreadId: string): Promise<string[]> =>
-        ipcRenderer.invoke("agent:thread-reference-list", ownerThreadId),
-      attachThreadReference: (ownerThreadId: string, targetThreadId: string): Promise<boolean> =>
-        ipcRenderer.invoke("agent:thread-reference-attach", ownerThreadId, targetThreadId),
-      detachThreadReference: (ownerThreadId: string, targetThreadId: string): Promise<boolean> =>
-        ipcRenderer.invoke("agent:thread-reference-detach", ownerThreadId, targetThreadId),
-      // Mark a thread done, or take the mark off. Done state lives in the DB
-      // beside pins for the same reason. It says you are finished with the
-      // thread's claim on you — not that the work ended, and not that the
-      // thread is put away.
-      setDone: (threadId: string, done: boolean): Promise<void> =>
-        ipcRenderer.invoke("agent:set-done", threadId, done),
-      // Record that the user has just had this thread in front of them —
-      // what makes a reply "seen". Stored in the DB beside pins and done, so
-      // it survives a restart and follows the thread across profiles.
-      setVisited: (threadId: string, at: number, force?: boolean): Promise<void> =>
-        ipcRenderer.invoke("agent:set-visited", threadId, at, force),
-      // Lifetime, fully-local usage stats aggregated across every project, for
-      // the standalone profile board.
-      profileStats: (): Promise<ProfileStats> =>
-        ipcRenderer.invoke("agent:profile-stats"),
+      latest: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      thread: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      compactions: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      turnTraces: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      continuationsFromSource: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      handInsForThread: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      modelChangesForThread: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      threadPage: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      list: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      search: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      archive: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      remove: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      setPinned: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      listThreadReferences: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      attachThreadReference: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      detachThreadReference: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      setDone: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      setVisited: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      profileStats: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
     },
-    // The Agents space's three reads. Usage is local SQL over the same per-turn
-    // rows history is built from, bounded to a window and optionally to one
-    // project. Quota reaches a provider's own usage API — only for a provider
-    // the user connected, and `allowKeychain` only on a user-initiated action.
-    // Inventory is a read-only walk of the CLIs' config roots, plus one
-    // single-file detail read for the skill detail view.
     usage: {
-      report: (options: {
-        range: UsageRange;
-        projectPath?: string | null;
-        forceRefresh?: boolean;
-        providers?: readonly string[];
-      }): Promise<AgentUsageReport> => ipcRenderer.invoke("agent:usage-report", options),
+      report: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
     },
     quota: {
-      detect: (provider: QuotaCapableProvider): Promise<boolean> =>
-        ipcRenderer.invoke("agent:quota-detect", provider),
-      fetch: (
-        provider: QuotaCapableProvider,
-        options?: { allowKeychain?: boolean; force?: boolean },
-      ): Promise<QuotaProviderReport> =>
-        ipcRenderer.invoke("agent:quota-fetch", provider, options),
+      detect: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      fetch: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
     },
     inventory: {
-      scan: (projectPath: string | string[] | null): Promise<AgentInventory> =>
-        ipcRenderer.invoke("agent:inventory-scan", projectPath),
-      readSkill: (skillMdPath: string): Promise<SkillDetail | null> =>
-        ipcRenderer.invoke("agent:skill-read", skillMdPath),
+      scan: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      readSkill: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
     },
-    // Invoking a skill (the composer's picker), and managing one: state,
-    // frontmatter edits and removal.
     skills: {
-      listInvokable: (provider: ProviderKind, cwd: string | null): Promise<InvokableSkill[]> =>
-        ipcRenderer.invoke("agent:skills-list-invokable", provider, cwd),
-      readState: (query: SkillStateQuery): Promise<SkillStateResult> =>
-        ipcRenderer.invoke("agent:skill-state-read", query),
-      writeState: (query: SkillStateQuery, state: WritableSkillState): Promise<StateWriteResult> =>
-        ipcRenderer.invoke("agent:skill-state-write", query, state),
-      readInternalSettings: (): Promise<InternalSkillsSettings> =>
-        ipcRenderer.invoke("agent:skill-internal-read"),
-      writeInternalSettings: (
-        patch: Partial<InternalSkillsSettings>,
-      ): Promise<InternalSkillsSettings> =>
-        ipcRenderer.invoke("agent:skill-internal-write", patch),
-      setSkillInternalState: (
-        skill: { path?: string; name: string },
-        enabled: boolean,
-      ): Promise<InternalSkillsSettings> =>
-        ipcRenderer.invoke("agent:skill-internal-set-skill", skill, enabled),
-      setPluginInternalState: (
-        pluginIdOrDir: string,
-        enabled: boolean,
-      ): Promise<InternalSkillsSettings> =>
-        ipcRenderer.invoke("agent:skill-internal-set-plugin", pluginIdOrDir, enabled),
-      editFrontmatter: (skillMdPath: string, edits: FrontmatterEdit[]): Promise<MutateResult> =>
-        ipcRenderer.invoke("agent:skill-edit-frontmatter", skillMdPath, edits),
-      remove: (skillDir: string): Promise<MutateResult> =>
-        ipcRenderer.invoke("agent:skill-remove", skillDir),
-    },
-    // Persist the user's per-thread picker selection (model/effort/serviceTier/
-    // contextWindow/mode) so a reopened thread restores the picker exactly.
-    setThreadSelection: (
-      threadId: string,
-      selection: {
-        model?: string;
-        effort?: string;
-        serviceTier?: string;
-        contextWindow?: string;
-        mode?: InteractionMode;
-      },
-    ): Promise<void> => ipcRenderer.invoke("agent:set-thread-selection", threadId, selection),
-    // A pick made while a turn runs with nothing queued: stored and applied at
-    // the next turn end, with no turn of its own. Returns what the thread now
-    // holds.
-    setPendingSelection: (
-      threadId: string,
-      selection: TurnSelection,
-    ): Promise<TurnSelection | null> =>
-      ipcRenderer.invoke("agent:set-pending-selection", threadId, selection),
-    // The knobs remembered per provider+model, newest first, and the setter
-    // that replaces one pair's.
-    providerModelOptions: (): Promise<ProviderModelOptionsRecord[]> =>
-      ipcRenderer.invoke("agent:provider-model-options"),
-    setProviderModelOptions: (input: {
-      provider: ProviderKind;
-      model: string;
-      knobs: {
-        effort?: string;
-        serviceTier?: string;
-        contextWindow?: string;
-        mode?: InteractionMode;
-      };
-      at?: number;
-    }): Promise<ProviderModelOptionsRecord | null> =>
-      ipcRenderer.invoke("agent:set-provider-model-options", input),
-    // User-initiated rename. Resolves true when the title changed. Does not
-    // touch recency ordering; the title.updated event follows on the stream.
-    renameThread: (threadId: string, title: string): Promise<boolean> =>
-      ipcRenderer.invoke("agent:rename-thread", threadId, title),
-    // Regenerate a thread's title from its whole conversation. Refuses a
-    // manually-named title (reason manual_title) rather than overwriting it.
-    regenerateThreadTitle: (threadId: string): Promise<RegenerateThreadTitleResult> =>
-      ipcRenderer.invoke("agent:regenerate-thread-title", threadId),
-    // The PR linked to a thread, and link/unlink. The link is durable and is
-    // what the settle-on-merge sweep reads.
-    linkThreadPullRequest: (
-      threadId: string,
-      link: ThreadPullRequestLinkInput,
-    ): Promise<SetThreadPullRequestResult> =>
-      ipcRenderer.invoke("agent:link-thread-pr", threadId, link),
-    unlinkThreadPullRequest: (threadId: string): Promise<boolean> =>
-      ipcRenderer.invoke("agent:unlink-thread-pr", threadId),
-    threadPullRequestLink: (threadId: string): Promise<ThreadPullRequestLink | null> =>
-      ipcRenderer.invoke("agent:thread-pr", threadId),
-    // Per-project setup / settle scripts (app_state, keyed by project path).
-    getProjectScript: (projectPath: string, kind: "setup" | "settle"): Promise<string | null> =>
-      ipcRenderer.invoke("agent:get-project-script", projectPath, kind),
-    setProjectScript: (
-      projectPath: string,
-      kind: "setup" | "settle",
-      command: string | null,
-    ): Promise<string | null> =>
-      ipcRenderer.invoke("agent:set-project-script", projectPath, kind, command),
-    // The live worktree-setup snapshot for a thread (null when none is
-    // tracked). The thread.worktree.setup events carry later changes.
-    worktreeSetup: (threadId: string): Promise<WorktreeSetupSnapshot | null> =>
-      ipcRenderer.invoke("agent:worktree-setup", threadId),
-    // Move a local thread into a worktree of its own (rebinds + restarts the
-    // session). Refused while a turn runs.
-    moveThreadToWorktree: (
-      threadId: string,
-      branch?: string,
-    ): Promise<
-      | { ok: true; worktreePath: string }
-      | { ok: false; reason: "unknown" | "busy" | "restoring" | "stop-unconfirmed" | "failed"; detail?: string }
-    > => ipcRenderer.invoke("agent:move-thread-to-worktree", threadId, branch),
-    // Native save dialog for a thread export — the main process owns the
-    // dialog, the renderer only suggests a file name. A dismissal resolves
-    // `{ canceled: true }`, distinct from the export outcome below.
-    pickExportPath: (
-      suggestedName: string,
-      format: ThreadExportFormat,
-    ): Promise<ThreadExportDialogResult> =>
-      ipcRenderer.invoke("agent:export-thread-dialog", suggestedName, format),
-    // Write the thread's Markdown/JSON transcript to a caller-supplied
-    // absolute path (usually one just picked above). Errors resolve as data,
-    // never a rejection, so the caller renders them instead of catching.
-    exportThread: (
-      threadId: string,
-      format: ThreadExportFormat,
-      filePath: string,
-    ): Promise<ThreadExportOutcome> =>
-      ipcRenderer.invoke("agent:export-thread", threadId, format, filePath),
-    // The ONE runtime event stream. Frames arrive singly or batched (see
-    // AgentEventFrame): a batch is fanned out to the local callback set, so
-    // every consumer keeps its single-event shape and the batching stays a
-    // transport detail. One ipcRenderer listener for the whole renderer —
-    // subscribing registers the renderer once, unsubscribing on the last
-    // removal.
-    onEvent: (cb: AgentEventCallback): (() => void) => {
-      ensureAgentEventListening();
-      agentEventCallbacks.add(cb);
-      return () => {
-        agentEventCallbacks.delete(cb);
-        if (agentEventCallbacks.size === 0) {
-          agentEventListening = false;
-          ipcRenderer.removeAllListeners("agent:event");
-          void ipcRenderer.invoke("agent:unsubscribe");
-        }
-      };
+      listInvokable: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      readState: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      writeState: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      readInternalSettings: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      writeInternalSettings: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      setSkillInternalState: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      setPluginInternalState: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      editFrontmatter: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
+      remove: (): Promise<never> => Promise.reject(new Error("agent control plane moved server-side")),
     },
   },
   terminal: {
@@ -978,19 +511,6 @@ const api = {
         }
       };
     },
-  },
-  providerSignIn: {
-    // The renderer names a provider; the main process resolves the CLI's own
-    // login command. Nothing here can name a command or carry a credential.
-    // The sign-in PTY id is minted in main and returned by `start`; any id the
-    // renderer sends is ignored. `check` is the dialog's confirmation step, so
-    // a ready answer also retires what the previous sign-in left behind.
-    command: (provider: ProviderKind): Promise<ProviderSignInCommand | null> =>
-      ipcRenderer.invoke("provider-signin:command", provider),
-    start: (input: ProviderSignInStartInput): Promise<ProviderSignInStart> =>
-      ipcRenderer.invoke("provider-signin:start", input),
-    check: (provider: ProviderKind): Promise<ProviderStatus> =>
-      ipcRenderer.invoke("provider-signin:check", provider),
   },
   scratchpad: {
     // Server-owned in canonical mode: these stubs exist only as override-seam
