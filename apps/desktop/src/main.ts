@@ -24,7 +24,6 @@ import { registerRosterIpc } from "./modules/roster/index.js";
 import { registerAvatarsIpc } from "./modules/avatars/index.js";
 import { registerPresetsIpc } from "./modules/presets/index.js";
 import { registerAppStateIpc } from "./modules/appState/index.js";
-import { registerScratchpadIpc } from "./modules/scratchpad/index.js";
 import { registerJevIpc } from "./modules/jev/index.js";
 import { registerTerminalIpc, shutdownTerminals } from "./modules/terminal/index.js";
 import {
@@ -315,9 +314,6 @@ function registerIpc() {
 
   // Integrated terminal: node-pty shells, streamed on "terminal:event".
   registerTerminalIpc();
-
-  // Per-project scratchpad documents (markdown notes).
-  registerScratchpadIpc();
 
   // Jev: the router that picks which agent answers a request.
   registerJevIpc();

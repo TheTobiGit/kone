@@ -7,7 +7,6 @@ import type {
   ConversationSearchHit,
   ConversationSearchOptions,
   QueuedTurnRow,
-  ScratchpadRecord,
   StoredStudioLayout,
   StoredThreadPage,
   SubagentPresetRecord,
@@ -112,12 +111,6 @@ import type {
   TerminalWriteInput,
 } from "./modules/terminal/index.js";
 import type { ProviderSignInStart } from "./agent/providerSignInIpc.js";
-import type {
-  ScratchpadDeleteInput,
-  ScratchpadListInput,
-  ScratchpadSaveInput,
-  ScratchpadSaveResult,
-} from "./modules/scratchpad/index.js";
 import type { JevRouteInput, JevRouteResult, JevStatus } from "./modules/jev/index.js";
 import type {
   RosterBindInput,
@@ -1044,12 +1037,11 @@ const api = {
       ipcRenderer.invoke("provider-signin:check", provider),
   },
   scratchpad: {
-    list: (input: ScratchpadListInput): Promise<ScratchpadRecord[]> =>
-      ipcRenderer.invoke("scratchpad:list", input),
-    save: (input: ScratchpadSaveInput): Promise<ScratchpadSaveResult> =>
-      ipcRenderer.invoke("scratchpad:save", input),
-    delete: (input: ScratchpadDeleteInput): Promise<void> =>
-      ipcRenderer.invoke("scratchpad:delete", input),
+    // Server-owned in canonical mode: these stubs exist only as override-seam
+    // wrap targets and never execute while the T3 bridge is active.
+    list: (): Promise<never> => Promise.reject(new Error("scratchpad storage moved server-side")),
+    save: (): Promise<never> => Promise.reject(new Error("scratchpad storage moved server-side")),
+    delete: (): Promise<never> => Promise.reject(new Error("scratchpad storage moved server-side")),
   },
   jev: {
     status: (): Promise<JevStatus> => ipcRenderer.invoke("jev:status"),
