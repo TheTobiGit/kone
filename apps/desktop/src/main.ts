@@ -14,7 +14,6 @@ import { createLocalImageGrants } from "./localImageProtocol.js";
 import { serveVisual } from "./visualProtocol.js";
 import { isRendererOriginNavigation, parseSafeExternalUrl } from "./lib/safeExternalUrl.js";
 import { titleBarOptions } from "./chrome.js";
-import { cancelAllClones, registerGitIpc } from "./modules/git/index.js";
 import { registerSystemIpc } from "./modules/system/system.js";
 import { registerAvatarsIpc } from "./modules/avatars/index.js";
 import { registerAppStateIpc } from "./modules/appState/index.js";
@@ -292,9 +291,6 @@ function registerIpc() {
   // Directory browsing for the in-app folder picker.
   ipcMain.handle("fs:home", () => os.homedir());
 
-  // Git inspection (recognize repos, read status / branches / commits).
-  registerGitIpc();
-
   // Host-machine facts (the signed-in account's username, …).
   registerSystemIpc();
 
@@ -548,7 +544,6 @@ if (gotSingleInstanceLock) {
     if (teardownStarted) return;
     event.preventDefault();
     teardownStarted = true;
-    cancelAllClones();
     void (async () => {
       const teardown = Promise.allSettled([shutdownTerminals()]);
       const hardStop = new Promise<void>((resolve) =>

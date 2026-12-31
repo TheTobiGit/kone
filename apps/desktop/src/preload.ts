@@ -15,54 +15,6 @@ import type { JevRouteInput, JevRouteResult, JevStatus } from "./modules/jev/ind
 import type { AvatarFetchInput, AvatarFetchResult } from "./modules/avatars/index.js";
 import type { AppearancePush, ThemeMode } from "./modules/system/system.js";
 import type { AppStatePush } from "./modules/appState/index.js";
-import type {
-  CloneProgress,
-  CloneResult,
-  CommitMessageGenerationInput,
-  CommitMessageGenerationResult,
-  CreateProjectOptions,
-  CreateProjectResult,
-  GitActionProgressEvent,
-  GitBranch,
-  GitBranchCompare,
-  GitCommit,
-  GitCommitAuthors,
-  GitCommitDetail,
-  GitCommitOptions,
-  GitContributors,
-  GitFileContent,
-  GitFileDiff,
-  GitIdentity,
-  GitLogo,
-  GitProjectFile,
-  GitPullOptions,
-  GitPushOptions,
-  GitReadme,
-  GitRemote,
-  GitRepo,
-  GitRepoState,
-  GitRunStackedActionInput,
-  GitRunStackedActionResult,
-  GitStashEntry,
-  GitStatus,
-  GitWorktree,
-  CreateWorktreeOptions,
-  GitHubIssue,
-  GitHubIssueCloseReason,
-  GitHubIssueCreateOptions,
-  GitHubIssueCreateResult,
-  GitHubIssueDetail,
-  GitHubMergeMethod,
-  GitHubPrAction,
-  GitHubPrCreateOptions,
-  GitHubPrCreateResult,
-  GitHubPullRequest,
-  GitHubPullRequestDetail,
-  GitHubPullRequestSection,
-  GitHubRepoInfo,
-  GitHubStatus,
-  GitHubUser,
-} from "./modules/git/index.js";
 
 // The terminal event stream gets the same fan-out contract. It matters more
 // here: unsubscribing on ANY detach tells the main process to stop sending to
@@ -94,231 +46,59 @@ const api = {
     writeProjectFile: (): Promise<never> => Promise.reject(new Error("project files moved server-side")),
   },
   git: {
-    detect: (dir: string): Promise<GitRepo | null> =>
-      ipcRenderer.invoke("git:detect", dir),
-    status: (dir: string): Promise<GitStatus | null> =>
-      ipcRenderer.invoke("git:status", dir),
-    diff: (
-      dir: string,
-      path: string,
-      staged: boolean,
-    ): Promise<GitFileDiff | null> =>
-      ipcRenderer.invoke("git:diff", dir, path, staged),
-    content: (dir: string, path: string): Promise<GitFileContent | null> =>
-      ipcRenderer.invoke("git:content", dir, path),
-    files: (dir: string, query?: string): Promise<GitProjectFile[]> =>
-      ipcRenderer.invoke("git:files", dir, query),
-    branches: (dir: string): Promise<GitBranch[]> =>
-      ipcRenderer.invoke("git:branches", dir),
-    /** A branch against the default branch, with its own commits. */
-    branchCompare: (dir: string, name: string, remote: boolean): Promise<GitBranchCompare | null> =>
-      ipcRenderer.invoke("git:branch-compare", dir, name, remote),
-    log: (dir: string, limit?: number, skip?: number): Promise<GitCommit[]> =>
-      ipcRenderer.invoke("git:log", dir, limit, skip),
-    // ── Git Space surface (spec §5.2) ──────────────────────────────────────
-    /** Configured remotes, origin first. */
-    remotes: (dir: string): Promise<GitRemote[]> =>
-      ipcRenderer.invoke("git:remotes", dir),
-    /** Mid-operation state (merge/rebase/…) + conflicted paths. */
-    repoState: (dir: string): Promise<GitRepoState | null> =>
-      ipcRenderer.invoke("git:repo-state", dir),
-    /** Commit staged changes (optionally amend / skip hooks). */
-    commit: (dir: string, opts: GitCommitOptions): Promise<void> =>
-      ipcRenderer.invoke("git:commit", dir, opts),
-    fetch: (dir: string, remote?: string): Promise<void> =>
-      ipcRenderer.invoke("git:fetch", dir, remote),
-    pull: (dir: string, opts?: GitPullOptions): Promise<void> =>
-      ipcRenderer.invoke("git:pull", dir, opts),
-    push: (dir: string, opts?: GitPushOptions): Promise<void> =>
-      ipcRenderer.invoke("git:push", dir, opts),
-    createBranch: (
-      dir: string,
-      name: string,
-      opts?: { from?: string; checkout?: boolean },
-    ): Promise<void> => ipcRenderer.invoke("git:create-branch", dir, name, opts),
-    deleteBranch: (
-      dir: string,
-      name: string,
-      opts?: { force?: boolean; remote?: boolean },
-    ): Promise<void> => ipcRenderer.invoke("git:delete-branch", dir, name, opts),
-    /** Switch, bringing uncommitted work along through a stash. */
-    checkoutCarrying: (dir: string, branch: string): Promise<void> =>
-      ipcRenderer.invoke("git:checkout-carrying", dir, branch),
-    /** Move a branch you're not on up to its upstream. */
-    fastForward: (dir: string, name: string): Promise<void> =>
-      ipcRenderer.invoke("git:fast-forward", dir, name),
-    setUpstream: (dir: string, name: string, upstream: string): Promise<void> =>
-      ipcRenderer.invoke("git:set-upstream", dir, name, upstream),
-    renameBranch: (dir: string, from: string, to: string): Promise<void> =>
-      ipcRenderer.invoke("git:rename-branch", dir, from, to),
-    mergeBranch: (
-      dir: string,
-      name: string,
-      opts?: { noFf?: boolean },
-    ): Promise<void> => ipcRenderer.invoke("git:merge-branch", dir, name, opts),
-    /** Continue / abort whatever repoState() reports. */
-    continueOperation: (dir: string): Promise<void> =>
-      ipcRenderer.invoke("git:continue-operation", dir),
-    abortOperation: (dir: string): Promise<void> =>
-      ipcRenderer.invoke("git:abort-operation", dir),
-    commitDetail: (dir: string, hash: string): Promise<GitCommitDetail | null> =>
-      ipcRenderer.invoke("git:commit-detail", dir, hash),
-    commitDiff: (dir: string, hash: string, path: string): Promise<GitFileDiff | null> =>
-      ipcRenderer.invoke("git:commit-diff", dir, hash, path),
-    stashes: (dir: string): Promise<GitStashEntry[]> =>
-      ipcRenderer.invoke("git:stashes", dir),
-    stashPush: (
-      dir: string,
-      opts?: { message?: string; includeUntracked?: boolean },
-    ): Promise<void> => ipcRenderer.invoke("git:stash-push", dir, opts),
-    /** `pop: true` removes the entry after applying. */
-    stashApply: (dir: string, index: number, opts?: { pop?: boolean }): Promise<void> =>
-      ipcRenderer.invoke("git:stash-apply", dir, index, opts),
-    stashDrop: (dir: string, index: number): Promise<void> =>
-      ipcRenderer.invoke("git:stash-drop", dir, index),
-    // ── Worktrees ──────────────────────────────────────────────────────────
-    /** Every checkout of this repository, the primary one first. */
-    worktrees: (dir: string): Promise<GitWorktree[]> =>
-      ipcRenderer.invoke("git:worktrees", dir),
-    /** Create a worktree on a new branch. Rejects with a classified error when
-     *  the branch or the path is already taken. */
-    worktreeAdd: (dir: string, input: CreateWorktreeOptions): Promise<GitWorktree> =>
-      ipcRenderer.invoke("git:worktree-add", dir, input),
-    /** `force: true` discards uncommitted work; it does not override a lock. */
-    worktreeRemove: (
-      dir: string,
-      input: { path: string; force?: boolean },
-    ): Promise<void> => ipcRenderer.invoke("git:worktree-remove", dir, input),
-    /** Unregister worktrees whose directories are gone; returns their paths. */
-    worktreePrune: (dir: string): Promise<string[]> =>
-      ipcRenderer.invoke("git:worktree-prune", dir),
-    // ── About section ──────────────────────────────────────────────────────
-    /** Repo README markdown, or null when the repo has none. */
-    readme: (dir: string): Promise<GitReadme | null> =>
-      ipcRenderer.invoke("git:readme", dir),
-    /** The name/email git attributes work to in this repo. */
-    identity: (dir: string): Promise<GitIdentity> =>
-      ipcRenderer.invoke("git:identity", dir),
-    /** Repo logo as a data URL, or null when nothing qualifies. */
-    logo: (dir: string): Promise<GitLogo | null> =>
-      ipcRenderer.invoke("git:logo", dir),
-    /** One repo-relative image as a data URL, or null when it can't be read. */
-    image: (dir: string, path: string): Promise<string | null> =>
-      ipcRenderer.invoke("git:image", dir, path),
-    /** The repo's contributors, from git — always available, no network. */
-    contributors: (dir: string): Promise<GitContributors> =>
-      ipcRenderer.invoke("git:contributors", dir),
-    github: {
-      status: (): Promise<GitHubStatus> => ipcRenderer.invoke("github:status"),
-      /** The repo's public GitHub surface, or null when there's no GitHub info. */
-      repo: (dir: string): Promise<GitHubRepoInfo | null> =>
-        ipcRenderer.invoke("github:repo", dir),
-      /** The repo's GitHub contributors (with avatars), or null when there's no GitHub info. */
-      contributors: (dir: string): Promise<GitContributors | null> =>
-        ipcRenderer.invoke("github:contributors", dir),
-      /** The signed-in GitHub user (with avatar data URL), or null. */
-      me: (): Promise<GitHubUser | null> => ipcRenderer.invoke("github:me"),
-      prs: (
-        dir: string,
-        opts?: { state?: "open" | "all"; limit?: number },
-      ): Promise<GitHubPullRequest[]> => ipcRenderer.invoke("github:prs", dir, opts),
-      createPr: (dir: string, opts: GitHubPrCreateOptions): Promise<GitHubPrCreateResult> =>
-        ipcRenderer.invoke("github:create-pr", dir, opts),
-      checkoutPr: (dir: string, number: number): Promise<void> =>
-        ipcRenderer.invoke("github:checkout-pr", dir, number),
-      prAction: (
-        dir: string,
-        number: number,
-        action: GitHubPrAction,
-        method?: GitHubMergeMethod,
-        headOid?: string,
-      ): Promise<void> => ipcRenderer.invoke("github:pr-action", dir, number, action, method, headOid),
-      prComment: (dir: string, number: number, body: string): Promise<void> =>
-        ipcRenderer.invoke("github:pr-comment", dir, number, body),
-      issues: (dir: string, opts?: { state?: "open" | "all"; limit?: number }): Promise<GitHubIssue[]> =>
-        ipcRenderer.invoke("github:issues", dir, opts),
-      issuesEnabled: (dir: string): Promise<boolean> => ipcRenderer.invoke("github:issues-enabled", dir),
-      issueDetail: (dir: string, number: number): Promise<GitHubIssueDetail | null> =>
-        ipcRenderer.invoke("github:issue-detail", dir, number),
-      issueAction: (
-        dir: string,
-        number: number,
-        action: "close" | "reopen",
-        reason?: GitHubIssueCloseReason,
-      ): Promise<void> => ipcRenderer.invoke("github:issue-action", dir, number, action, reason),
-      issueComment: (dir: string, number: number, body: string): Promise<void> =>
-        ipcRenderer.invoke("github:issue-comment", dir, number, body),
-      createIssue: (dir: string, opts: GitHubIssueCreateOptions): Promise<GitHubIssueCreateResult> =>
-        ipcRenderer.invoke("github:create-issue", dir, opts),
-      prDetail: (dir: string, number: number, section?: GitHubPullRequestSection): Promise<GitHubPullRequestDetail | null> =>
-        ipcRenderer.invoke("github:pr-detail", dir, number, section),
-      prDiff: (dir: string, number: number): Promise<GitFileDiff[]> =>
-        ipcRenderer.invoke("github:pr-diff", dir, number),
-      commitAuthors: (dir: string): Promise<GitCommitAuthors | null> =>
-        ipcRenderer.invoke("github:commit-authors", dir),
-      open: (url: string): Promise<void> => ipcRenderer.invoke("github:open", url),
-    },
-    clone: (url: string, dest: string): Promise<CloneResult> =>
-      ipcRenderer.invoke("git:clone", url, dest),
-    // Abort the clone currently in flight (its git.clone() invoke then rejects).
-    cancelClone: (): Promise<void> => ipcRenderer.invoke("git:cancel-clone"),
-    create: (opts: CreateProjectOptions): Promise<CreateProjectResult> =>
-      ipcRenderer.invoke("git:create", opts),
-    // Live status: watch the repo and receive a fresh GitStatus whenever it moves
-    // on disk (edit, terminal `git add`, commit, branch switch). Returns an
-    // unsubscribe fn that also stops the watcher in the main process.
-    watchStatus: (dir: string, cb: (status: GitStatus) => void): (() => void) => {
-      // Pushes are tagged with the dir they belong to, so several watchers can
-      // share the one channel — the open project and every launcher folder —
-      // each firing its callback only for its own repo.
-      const listener = (_event: IpcRendererEvent, pushedDir: string, status: GitStatus) => {
-        if (pushedDir === dir) cb(status);
-      };
-      ipcRenderer.on("git:status-changed", listener);
-      void ipcRenderer.invoke("git:watch", dir);
-      return () => {
-        ipcRenderer.removeListener("git:status-changed", listener);
-        void ipcRenderer.invoke("git:unwatch", dir);
-      };
-    },
-    // Working-tree mutations. They resolve once git has run; the open project's
-    // watcher then pushes the resulting status.
-    stage: (dir: string, paths: string[]): Promise<void> =>
-      ipcRenderer.invoke("git:stage", dir, paths),
-    unstage: (dir: string, paths: string[]): Promise<void> =>
-      ipcRenderer.invoke("git:unstage", dir, paths),
-    discard: (dir: string, paths: string[]): Promise<void> =>
-      ipcRenderer.invoke("git:discard", dir, paths),
-    // Switch the working tree to a local branch. Rejects (with git's message)
-    // when the checkout is blocked; the open project's watcher pushes the new
-    // status on success.
-    checkout: (dir: string, branch: string): Promise<void> =>
-      ipcRenderer.invoke("git:checkout", dir, branch),
-    // Subscribe to clone progress; returns an unsubscribe fn. Only meaningful
-    // while a git.clone() invoke is in flight.
-    onCloneProgress: (cb: (p: CloneProgress) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, p: CloneProgress) => cb(p);
-      ipcRenderer.on("git:clone-progress", listener);
-      return () => ipcRenderer.removeListener("git:clone-progress", listener);
-    },
-    // AI commit message generation
-    generateCommitMessage: (
-      dir: string,
-      opts?: Partial<CommitMessageGenerationInput>,
-    ): Promise<CommitMessageGenerationResult> =>
-      ipcRenderer.invoke("git:generate-commit-message", dir, opts),
-    // Multi-stage stacked action (branch -> stage -> commit -> push -> pr)
-    runStackedAction: (
-      dir: string,
-      input: GitRunStackedActionInput,
-    ): Promise<GitRunStackedActionResult> =>
-      ipcRenderer.invoke("git:run-stacked-action", dir, input),
-    // Stream stacked action progress
-    onActionProgress: (cb: (event: GitActionProgressEvent) => void): (() => void) => {
-      const listener = (_event: IpcRendererEvent, event: GitActionProgressEvent) => cb(event);
-      ipcRenderer.on("git:action-progress", listener);
-      return () => ipcRenderer.removeListener("git:action-progress", listener);
-    },
+    // Server-owned in canonical mode: these stubs exist only as override-seam
+    // wrap targets and never execute while the T3 bridge is active.
+    detect: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    status: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    diff: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    content: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    files: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    branches: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    branchCompare: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    log: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    remotes: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    repoState: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    commit: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    fetch: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    pull: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    push: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    createBranch: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    deleteBranch: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    checkoutCarrying: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    fastForward: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    setUpstream: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    renameBranch: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    mergeBranch: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    continueOperation: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    abortOperation: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    commitDetail: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    commitDiff: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    stashes: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    stashPush: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    stashApply: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    stashDrop: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    worktrees: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    worktreeAdd: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    worktreeRemove: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    worktreePrune: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    readme: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    identity: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    logo: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    image: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    contributors: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    github: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    clone: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    cancelClone: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    create: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    watchStatus: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    stage: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    unstage: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    discard: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    checkout: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    onCloneProgress: (): (() => void) => () => {},
+    generateCommitMessage: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    runStackedAction: (): Promise<never> => Promise.reject(new Error("git moved server-side")),
+    onActionProgress: (): (() => void) => () => {},
   },
 
   system: {
