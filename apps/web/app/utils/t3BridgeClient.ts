@@ -301,6 +301,9 @@ type GitBridgedKeys =
   | "pull"
   | "fetch"
   | "createBranch"
+  | "readme"
+  | "identity"
+  | "logo"
   | "watchStatus";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
@@ -601,6 +604,30 @@ export function createT3GitApi(
         [dir, name, opts],
         directBackend ? () => directBackend.vcsCreateBranch(dir, name, opts) : undefined,
         fallback?.createBranch ? () => fallback.createBranch!(dir, name, opts) : undefined,
+      ),
+    readme: async (dir) =>
+      route(
+        "git.readme",
+        [dir],
+        // SAFETY: the server module emits kone's exact GitReadme shape by design.
+        directBackend ? async () => (await directBackend.vcsReadme(dir)) as GitReadme | null : undefined,
+        fallback?.readme ? () => fallback.readme!(dir) : undefined,
+      ),
+    identity: async (dir) =>
+      route(
+        "git.identity",
+        [dir],
+        // SAFETY: the server module emits kone's exact GitIdentity shape by design.
+        directBackend ? async () => (await directBackend.vcsIdentity(dir)) as GitIdentity : undefined,
+        fallback?.identity ? () => fallback.identity!(dir) : undefined,
+      ),
+    logo: async (dir) =>
+      route(
+        "git.logo",
+        [dir],
+        // SAFETY: the server module emits kone's exact GitLogo shape by design.
+        directBackend ? async () => (await directBackend.vcsLogo(dir)) as GitLogo | null : undefined,
+        fallback?.logo ? () => fallback.logo!(dir) : undefined,
       ),
     // Live invalidation is direct-only: callbacks cannot stream through the daemon's
     // request/response transport. Without a direct backend the legacy Electron fs

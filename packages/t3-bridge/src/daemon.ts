@@ -703,6 +703,14 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.vcsFetch(text(args[0]), text(args[1]) || undefined);
       case "git.createBranch":
         return await this.vcsCreateBranch(text(args[0]), text(args[1]), asObject(args[2]));
+      case "git.readme":
+        return await this.vcsReadme(text(args[0]));
+      case "git.identity":
+        return await this.vcsIdentity(text(args[0]));
+      case "git.logo":
+        return await this.vcsLogo(text(args[0]));
+      case "git.readImage":
+        return await this.vcsReadImage(text(args[0]), text(args[1]));
       case "agent.previewTurnCheckpoint":
         return await this.previewTurnCheckpoint(text(args[0]), text(args[1]));
       case "agent.revertTurnCheckpoint":

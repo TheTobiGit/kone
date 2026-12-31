@@ -2943,6 +2943,25 @@ export class T3KoneBackend {
     );
   }
 
+  async vcsReadme(dir: string): Promise<Wire | null> {
+    const result = await this.rpc.call("kone.vcsReadme", { cwd: this.vcsCwd(dir) });
+    return result === null ? null : asObject(result);
+  }
+
+  async vcsIdentity(dir: string): Promise<Wire> {
+    return asObject(await this.rpc.call("kone.vcsIdentity", { cwd: this.vcsCwd(dir) }));
+  }
+
+  async vcsLogo(dir: string): Promise<Wire | null> {
+    const result = await this.rpc.call("kone.vcsLogo", { cwd: this.vcsCwd(dir) });
+    return result === null ? null : asObject(result);
+  }
+
+  async vcsReadImage(dir: string, path: string): Promise<string | null> {
+    const result = await this.rpc.call("kone.vcsReadImage", { cwd: this.vcsCwd(dir), path });
+    return typeof result === "string" ? result : null;
+  }
+
   /** Live status invalidation rides the canonical broadcaster as a trigger: the thin
    * stream payload is deliberately omitted and any stream event re-reads the rich
    * kone.vcsStatus surface, debounced so a burst of fs events costs one read. */
