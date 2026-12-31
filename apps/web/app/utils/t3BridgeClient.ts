@@ -311,6 +311,8 @@ type GitBridgedKeys =
   | "generateCommitMessage"
   | "runStackedAction"
   | "onActionProgress"
+  | "detect"
+  | "image"
   | "watchStatus";
 type GitFallback = Pick<KoneGitApi, GitBridgedKeys> | undefined;
 
@@ -687,6 +689,47 @@ export function createT3GitApi(
         actionProgressListeners.delete(cb);
       };
     },
+    detect: async (dir) =>
+      route(
+        "git.detect",
+        [dir],
+        directBackend
+          ? async () => {
+              const status = await directBackend.vcsStatus(dir);
+              if (status === null) return null;
+              // SAFETY: the additive module emits kone's rich status shape plus root.
+              const rich = status as {
+                root: string;
+                branch: string | null;
+                detached: boolean;
+                ahead: number;
+                behind: number;
+                staged: number;
+                unstaged: number;
+                untracked: number;
+                clean: boolean;
+              };
+              return {
+                root: rich.root,
+                name: rich.root.split("/").filter(Boolean).pop() ?? rich.root,
+                branch: rich.branch,
+                detached: rich.detached,
+                ahead: rich.ahead,
+                behind: rich.behind,
+                changeCount: rich.staged + rich.unstaged + rich.untracked,
+                clean: rich.clean,
+              };
+            }
+          : undefined,
+        fallback?.detect ? () => fallback.detect!(dir) : undefined,
+      ),
+    image: async (dir, path) =>
+      route(
+        "git.readImage",
+        [dir, path],
+        directBackend ? async () => await directBackend.vcsReadImage(dir, path) : undefined,
+        fallback?.image ? () => fallback.image!(dir, path) : undefined,
+      ),
     generateCommitMessage: async (dir, opts) => {
       const branch = opts?.branch ?? null;
       const attempt = async (): Promise<CommitMessageGenerationResult> => {

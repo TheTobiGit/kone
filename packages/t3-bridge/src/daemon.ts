@@ -754,6 +754,22 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.gitCancelClone();
       case "git.create":
         return await this.vcsCreateProject(asObject(args[0]) ?? {});
+      case "git.detect": {
+        const status = await this.vcsStatus(text(args[0]));
+        if (status === null) return null;
+        // SAFETY: the additive module emits kone's rich status shape plus root.
+        const rich = status as { root: string; branch: string | null; detached: boolean; ahead: number; behind: number; staged: number; unstaged: number; untracked: number; clean: boolean };
+        return {
+          root: rich.root,
+          name: rich.root.split("/").filter(Boolean).pop() ?? rich.root,
+          branch: rich.branch,
+          detached: rich.detached,
+          ahead: rich.ahead,
+          behind: rich.behind,
+          changeCount: rich.staged + rich.unstaged + rich.untracked,
+          clean: rich.clean,
+        };
+      }
       case "git.runStackedAction":
         return await this.runStackedAction({ ...(asObject(args[1]) ?? {}), dir: text(args[0]) }, () => {});
       case "git.generateCommitMessage": {
