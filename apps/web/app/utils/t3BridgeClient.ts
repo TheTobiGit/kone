@@ -7,6 +7,7 @@ import type {
   ChatAttachment,
   CompactThreadResult,
   KoneFsApi,
+  KoneJevApi,
   KoneAgentApi,
   KoneAgentHistoryApi,
   KoneAgentInventoryApi,
@@ -104,6 +105,8 @@ export type T3KoneAgentApiParts = {
   studioOverrides: Partial<KoneStudioApi>;
   presets: KonePresetsApi;
   presetsOverrides: Partial<KonePresetsApi>;
+  jev: KoneJevApi;
+  jevOverrides: Partial<KoneJevApi>;
   github: ReturnType<typeof createT3GithubApi>;
   git: ReturnType<typeof createT3GitApi>;
   fs: ReturnType<typeof createT3FsApi>;
@@ -973,6 +976,7 @@ export function createT3KoneAgentApiParts(
   githubFallback?: Parameters<typeof createT3GithubApi>[0],
   gitFallback?: Parameters<typeof createT3GitApi>[0],
   fsFallback?: KoneFsApi,
+  jevFallback?: KoneJevApi,
 ): T3KoneAgentApiParts {
   const listeners = new Set<(event: RuntimeEvent) => void>();
   let socket: WebSocket | undefined;
@@ -2124,6 +2128,49 @@ export function createT3KoneAgentApiParts(
   };
   const presets = presetsOverrides;
 
+  /* jev routing rides the server's own classification credential — the key
+   * never reaches the renderer. Stock T3 reports the additive namespace as
+   * unknown, and the shell falls back to its client-local jev there. */
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- the daemon's error channel is untyped by definition; instanceof narrowing is the parse.
+  const jevUnavailable = (error: unknown): boolean =>
+    error instanceof Error && error.message.includes("Unknown request tag: kone.jev");
+  const canonicalJevCall = async <T>(
+    canonical: () => Promise<T>,
+    daemonMethod: string,
+    args: unknown[],
+    legacy: () => Promise<T>,
+  ): Promise<T> => {
+    try {
+      if (directBackend) {
+        return await directOrDaemon(canonical, async () => await call<T>(daemonMethod, args));
+      }
+      return await call<T>(daemonMethod, args);
+    } catch (error) {
+      if (!jevUnavailable(error) || !legacyJev) throw error;
+      return await legacy();
+    }
+  };
+  const legacyJev = jevFallback;
+  const requireLegacyJev = (): KoneJevApi => {
+    if (!legacyJev) throw new Error("legacy jev unavailable");
+    return legacyJev;
+  };
+  const jevOverrides: KoneJevApi = {
+    route: (input) => canonicalJevCall(
+      () => directBackend!.jevRoute(input),
+      "jev.route",
+      [input],
+      () => requireLegacyJev().route(input),
+    ),
+    status: () => canonicalJevCall(
+      () => directBackend!.jevStatus(),
+      "jev.status",
+      [],
+      () => requireLegacyJev().status(),
+    ),
+  };
+  const jev = jevOverrides;
+
   /* Canonical provider settings cover the fields T3's server owns — binaryPath,
    *  homeDir (canonical homePath) and enabled — for the providers both sides share.
    *  server.getSettings/updateSettings are core canonical RPCs present on every T3
@@ -2462,6 +2509,8 @@ export function createT3KoneAgentApiParts(
     studioOverrides,
     presets,
     presetsOverrides,
+    jev,
+    jevOverrides,
     github,
     git,
     fs,

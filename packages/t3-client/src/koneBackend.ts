@@ -1760,6 +1760,19 @@ export class T3KoneBackend {
   }
 
   /** The server user's home folder, as the folder picker's first directory. */
+  /** jev routing through the server's own classification credential. Throws
+   *  with the unavailable marker when the server predates the kone.jev
+   *  handlers, so the caller can fall back to a client-local path. */
+  async jevRoute(input: Wire): Promise<Wire> {
+    const result = await this.rpc.call("kone.jevRoute", input);
+    return asObject(result);
+  }
+
+  async jevStatus(): Promise<Wire> {
+    const result = await this.rpc.call("kone.jevStatus", {});
+    return asObject(result);
+  }
+
   async serverHomeDirectory(): Promise<string | null> {
     const config = asObject(await this.rpc.call("server.getConfig", {}));
     const home = text(config.homeDirectory);

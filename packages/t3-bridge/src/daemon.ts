@@ -574,6 +574,10 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.readVisualSource(text(args[0]));
       case "agent.visualDocumentUrl":
         return await this.visualDocumentUrl(text(args[0]), text(args[1]));
+      case "jev.route":
+        return await this.jevRoute(asObject(args[0]));
+      case "jev.status":
+        return await this.jevStatus();
       case "fs.home":
         return await this.serverHomeDirectory();
       case "agent.showAttachmentInFolder":

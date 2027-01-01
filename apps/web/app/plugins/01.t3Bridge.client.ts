@@ -105,6 +105,8 @@ export default defineNuxtPlugin({
       studioOverrides,
       presets,
       presetsOverrides,
+      jev,
+      jevOverrides,
       github,
       git,
       fs,
@@ -118,6 +120,15 @@ export default defineNuxtPlugin({
       (base as { github?: never } | null)?.github,
       undefined,
       undefined,
+      // In Electron the preload jev surface is the live fallback: the canonical
+      // override falls through to it on a stock server. Browser-dev has no
+      // client-local jev, so the inert answer is the honest fallback there.
+      shell?.installAgentOverride
+        ? (base as { jev?: never } | null)?.jev
+        : {
+            status: async () => ({ configured: false, model: "" }),
+            route: async () => ({ agentId: null, confidence: 0, outcome: "unavailable" as const, probabilities: {} }),
+          },
     );
     const noop = () => () => {};
     // Browser-dev has no native shell. These surfaces are outside the first T3
@@ -181,6 +192,7 @@ export default defineNuxtPlugin({
       scratchpad,
       studio,
       presets,
+      jev,
       github: mergedGithub,
       // SAFETY: the nested git.github handle is the same bridged surface as the
       // top-level one — the legacy type carries it in both places.
@@ -229,6 +241,11 @@ export default defineNuxtPlugin({
         if (!method) continue;
         // SAFETY: the preset override paths are registered under the presets root.
         target.installAgentOverride(`presets.${key}`, method as (...args: never[]) => void);
+      }
+      for (const [key, method] of Object.entries(jevOverrides)) {
+        if (!method) continue;
+        // SAFETY: the jev override paths are registered under the jev root.
+        target.installAgentOverride(`jev.${key}`, method as (...args: never[]) => void);
       }
     }
   },
