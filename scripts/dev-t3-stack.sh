@@ -85,9 +85,14 @@ PIDS=()
 # process belonging to something else is never touched.
 kill_port_owner() {
   local port="$1" pid cwd
-  pid="$(ss -H -ltnp 2>/dev/null | grep ":$port " | grep -oP 'pid=\K[0-9]+' | head -1)"
+  if command -v ss >/dev/null 2>&1; then
+    pid="$(ss -H -ltnp 2>/dev/null | grep ":$port " | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)"
+    [ -n "$pid" ] && cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
+  elif command -v lsof >/dev/null 2>&1; then
+    pid="$(lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null | head -1)"
+    [ -n "$pid" ] && cwd="$(lsof -p "$pid" 2>/dev/null | awk '$4=="cwd" {print $NF}' | head -1)"
+  fi
   [ -n "$pid" ] || return 0
-  cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
   case "$cwd" in
     "$SERVER_DIR"* | "$KONE_DIR"*) kill "$pid" 2>/dev/null || true ;;
   esac
