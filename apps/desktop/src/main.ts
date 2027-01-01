@@ -9,9 +9,7 @@ import { z } from "zod";
 
 import { resolveAppProtocolPath } from "./appProtocol.js";
 import { installMainLog } from "./mainLog.js";
-import { resolveAttachmentProtocolPath } from "./attachmentProtocol.js";
 import { createLocalImageGrants } from "./localImageProtocol.js";
-import { serveVisual } from "./visualProtocol.js";
 import { isRendererOriginNavigation, parseSafeExternalUrl } from "./lib/safeExternalUrl.js";
 import { titleBarOptions } from "./chrome.js";
 import { registerSystemIpc } from "./modules/system/system.js";
@@ -99,7 +97,7 @@ configureLinuxShell();
 // No "unsafe-eval", no remote scripts: scripts/styles come from the bundle
 // itself ("self"/app:), with "unsafe-inline" kept because Nuxt emits inline
 // <script>/<style> (theme boot script, Vue SFC styles). Images/fonts may also
-// come from attachment:, data:, blob: and https: (avatars, repo logos), and
+// come from data:, blob: and https: (avatars, repo logos), and
 // from local-image: (files on disk an agent's reply shows, each one vouched
 // for by main before the renderer can name it).
 // Dev (localhost:3001) intentionally gets no CSP — Vite HMR needs
@@ -124,16 +122,16 @@ const PROD_CSP = [
   "default-src 'self' app:",
   "script-src 'self' app: 'unsafe-inline'",
   "style-src 'self' app: 'unsafe-inline' https:",
-  `img-src 'self' app: attachment: local-image: data: blob: https:${t3CspSources.img.map((source) => ` ${source}`).join("")}`,
+  `img-src 'self' app: local-image: data: blob: https:${t3CspSources.img.map((source) => ` ${source}`).join("")}`,
   "font-src 'self' app: data: https:",
-  `connect-src 'self' app: attachment: https:${t3CspSources.connect.map((source) => ` ${source}`).join("")}`,
-  "media-src 'self' app: attachment: data: blob:",
+  `connect-src 'self' app: https:${t3CspSources.connect.map((source) => ` ${source}`).join("")}`,
+  "media-src 'self' app: data: blob:",
   "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self' app:",
   "form-action 'none'",
-  // Agents' visuals, and nothing else: each runs sandboxed on its own scheme.
-  "frame-src kone-visual:",
+  // Canonical agent visuals render sandboxed straight from the T3 server.
+  `frame-src${t3CspSources.img.map((source) => ` ${source}`).join("")}${t3CspSources.img.length === 0 ? " 'none'" : ""}`,
 ].join("; ");
 
 let mainWindow: BrowserWindow | null = null;
@@ -149,29 +147,9 @@ protocol.registerSchemesAsPrivileged([
     },
   },
   {
-    scheme: "attachment",
-    privileges: {
-      secure: true,
-      standard: true,
-      supportFetchAPI: true,
-      corsEnabled: true,
-      stream: true,
-    },
-  },
-  {
     // Images only: no fetch or CORS privileges, so a granted file can be
     // shown in an <img> but its bytes can't be read back by script.
     scheme: "local-image",
-    privileges: {
-      secure: true,
-      standard: true,
-    },
-  },
-  {
-    // Standard and secure so a visual gets a real URL to resolve against and a
-    // secure context for the APIs that need one; no fetch or CORS privileges,
-    // since nothing is ever meant to read a visual but the frame showing it.
-    scheme: "kone-visual",
     privileges: {
       secure: true,
       standard: true,
@@ -226,18 +204,6 @@ function registerAppProtocol() {
   });
 }
 
-function registerAttachmentProtocol() {
-  protocol.handle("attachment", async (request) => {
-    const filePath = await resolveAttachmentProtocolPath(request.url);
-
-    if (filePath === null) {
-      return new Response("Not found", { status: 404 });
-    }
-
-    return net.fetch(pathToFileURL(filePath).toString());
-  });
-}
-
 const LocalImageGrantInput = z.object({
   path: z.string(),
   threadId: z.string().nullish(),
@@ -271,9 +237,6 @@ function registerLocalImageProtocol() {
   });
 }
 
-function registerVisualProtocol() {
-  protocol.handle("kone-visual", (request) => serveVisual(request.url));
-}
 
 // One kone at a time. A second launch must not open a fresh process: every
 // fresh process runs the conversation store's recovery pass on its first DB
@@ -438,15 +401,6 @@ async function createWindow() {
     if (externalUrl) void shell.openExternal(externalUrl);
   });
 
-  // An agent's visual stays the visual it was shown as: a frame on the visual
-  // scheme that tries to go anywhere else is stopped, whatever the CSP in
-  // force (dev has none). Links the reader clicks reach the browser through
-  // the frame's own message, not by navigating.
-  mainWindow.webContents.on("will-frame-navigate", (event) => {
-    if (event.isMainFrame) return;
-    if (event.frame?.url.startsWith("kone-visual:") && !event.url.startsWith("kone-visual:")) event.preventDefault();
-  });
-
   if (isDev) {
     // A failed dev load (server not up yet, renderer died mid-load) must log,
     // not reject into an unhandled promise from the whenReady chain.
@@ -493,9 +447,7 @@ if (gotSingleInstanceLock) {
     if (!isDev) {
       registerAppProtocol();
     }
-    registerAttachmentProtocol();
     registerLocalImageProtocol();
-    registerVisualProtocol();
 
     const devIcon = getDevIconPath();
     if (devIcon) {
