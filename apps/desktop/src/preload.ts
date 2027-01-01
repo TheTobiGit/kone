@@ -11,7 +11,6 @@ import type {
   TerminalSessionSnapshot,
   TerminalWriteInput,
 } from "./modules/terminal/index.js";
-import type { JevRouteInput, JevRouteResult, JevStatus } from "./modules/jev/index.js";
 import type { AvatarFetchInput, AvatarFetchResult } from "./modules/avatars/index.js";
 import type { AppearancePush, ThemeMode } from "./modules/system/system.js";
 import type { AppStatePush } from "./modules/appState/index.js";
@@ -301,9 +300,10 @@ const api = {
     delete: (): Promise<never> => Promise.reject(new Error("scratchpad storage moved server-side")),
   },
   jev: {
-    status: (): Promise<JevStatus> => ipcRenderer.invoke("jev:status"),
-    route: (input: JevRouteInput): Promise<JevRouteResult> =>
-      ipcRenderer.invoke("jev:route", input),
+    // Server-owned in canonical mode: wrap-target stubs only — the routing
+    // credential lives on the server now, so no client-local implementation remains.
+    status: (): Promise<never> => Promise.reject(new Error("jev routing moved server-side")),
+    route: (): Promise<never> => Promise.reject(new Error("jev routing moved server-side")),
   },
   studio: {
     // Server-owned in canonical mode: wrap-target stubs only, never executed
