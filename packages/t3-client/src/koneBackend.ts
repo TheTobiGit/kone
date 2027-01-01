@@ -1759,6 +1759,13 @@ export class T3KoneBackend {
     return relativeUrl ? new URL(relativeUrl, httpUrl).toString() : null;
   }
 
+  /** The server user's home folder, as the folder picker's first directory. */
+  async serverHomeDirectory(): Promise<string | null> {
+    const config = asObject(await this.rpc.call("server.getConfig", {}));
+    const home = text(config.homeDirectory);
+    return home || null;
+  }
+
   /** The inline document address of a canonical html_render visual: the frame
    *  loads it straight from the server, sandboxed, the same way T3's own
    *  clients draw one. */

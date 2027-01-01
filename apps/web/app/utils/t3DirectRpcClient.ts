@@ -27,7 +27,7 @@ export type T3DirectRpcClientOptions = {
 export type T3DirectRpcClient = {
   call: (tag: string, payload: Wire) => Promise<Wire>;
   subscribe: (tag: string, payload: Wire, onValues: (values: Wire[]) => void) => Promise<number>;
-  unsubscribe: (id: number) => void;
+  unsubscribe: (id: number | string) => void;
   close: () => void;
 };
 
@@ -166,6 +166,9 @@ export function createT3DirectRpcClient(options: T3DirectRpcClientOptions): T3Di
       return id;
     },
     unsubscribe: (id) => {
+      // Ids this client mints are always numbers; the union in the type is the
+      // backend's tolerance, not a shape this transport produces.
+      if (typeof id !== "number") return;
       if (!subscriptions.delete(id)) return;
       pending.delete(id);
       // The effect-rpc websocket protocol ends a streaming request with an

@@ -19,6 +19,8 @@ import type {
   KonePresetsApi,
   KoneGithubApi,
   KoneGitApi,
+  CommitMessageGenerationResult,
+  GitActionProgressEvent,
   GitBranch,
   GitBranchCompare,
   GitCommit,
@@ -355,10 +357,10 @@ export function createT3GitApi(
   directOrDaemon: <T>(direct: () => Promise<T>, daemon: () => Promise<T>) => Promise<T>,
 ): Pick<KoneGitApi, GitBridgedKeys> {
   const cloneProgressListeners = new Set<(p: { progress: number; stage: string }) => void>();
-  const actionProgressListeners = new Set<(event: { phase: string; message: string }) => void>();
+  const actionProgressListeners = new Set<(event: GitActionProgressEvent) => void>();
   const emitActionProgress = (event: Wire): void => {
-    // SAFETY: the backend maps canonical phase events into {phase, message}.
-    const mapped = event as { phase: string; message: string };
+    // SAFETY: the backend maps canonical phase events into kone's progress-event shape.
+    const mapped = event as GitActionProgressEvent;
     for (const cb of actionProgressListeners) cb(mapped);
   };
   const cloneInFlight = new Map<string, string>();
@@ -762,7 +764,7 @@ export function createT3GitApi(
         // SAFETY: worktree list entries carry canonicalized absolute paths.
         const entries: GitWorktree[] = list;
         const match = entries.find((w) => w.path === input.path);
-        return match ?? { path: input.path, head: null, branch: input.branch, detached: false, bare: false, primary: false };
+        return match ?? { path: input.path, head: null, branch: input.branch, detached: false, bare: false, main: false, locked: false, lockReason: null, prunableReason: null };
       };
       if (fallback?.worktreeAdd) {
         return await attempt().catch(() => fallback.worktreeAdd!(dir, input));
@@ -812,6 +814,8 @@ export function createT3GitApi(
                 behind: rich.behind,
                 changeCount: rich.staged + rich.unstaged + rich.untracked,
                 clean: rich.clean,
+                added: 0,
+                removed: 0,
               };
             }
           : undefined,
@@ -2485,7 +2489,7 @@ export function createT3FsApi(
   directBackend: T3KoneBackend | undefined,
   call: <T>(method: string, args: unknown[]) => Promise<T>,
   directOrDaemon: <T>(direct: () => Promise<T>, daemon: () => Promise<T>) => Promise<T>,
-): Pick<KoneFsApi, "listDir" | "listProjectDir" | "readProjectFile" | "writeProjectFile"> {
+): Pick<KoneFsApi, "home" | "listDir" | "listProjectDir" | "readProjectFile" | "writeProjectFile"> {
   const basename = (path: string): string => path.replace(/\\/g, "/").replace(/\/+$/, "").split("/").filter(Boolean).pop() ?? path;
   const parentOf = (path: string): string | null => {
     const trimmed = path.replace(/\\/g, "/").replace(/\/+$/, "");
@@ -2513,6 +2517,18 @@ export function createT3FsApi(
     }
   };
   return {
+    home: async () => {
+      const readDaemon = async (): Promise<string | null> => {
+        // SAFETY: the daemon answers fs.home with the server's home string or null.
+        return (await call("fs.home", []).catch(() => null)) as string | null;
+      };
+      const home = directBackend
+        ? await directOrDaemon(() => directBackend.serverHomeDirectory(), readDaemon).catch(() => null)
+        : await readDaemon();
+      if (home) return home;
+      if (fallback?.home) return await fallback.home();
+      throw new Error("The server's home directory is unavailable.");
+    },
     listDir: async (dir) =>
       await legacyOr(
         async () => {

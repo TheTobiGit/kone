@@ -116,8 +116,8 @@ export default defineNuxtPlugin({
       shell?.installAgentOverride ? undefined : browserStudioFallback,
       shell?.installAgentOverride ? undefined : browserPresetFallback,
       (base as { github?: never } | null)?.github,
-      (base as { git?: never } | null)?.git,
-      (base as { fs?: never } | null)?.fs,
+      undefined,
+      undefined,
     );
     const noop = () => () => {};
     // Browser-dev has no native shell. These surfaces are outside the first T3
@@ -165,6 +165,9 @@ export default defineNuxtPlugin({
         onAssistantToggle: noop,
       },
     };
+    // SAFETY: the dev-bridge reach type does not name github, but a real
+    // fallback surface carries it when present; absent is fine too.
+    const mergedGithub = { ...(base as { github?: object } | null)?.github, ...github };
     // SAFETY: browser-dev has no native shell object; the composed object uses
     // real shell/dev-bridge surfaces when present and the explicit inert
     // browser-dev answers above for unmigrated domains.
@@ -178,8 +181,10 @@ export default defineNuxtPlugin({
       scratchpad,
       studio,
       presets,
-      github: { ...(base as { github?: object } | null)?.github, ...github },
-      git: { ...(base as { git?: object } | null)?.git, ...git },
+      github: mergedGithub,
+      // SAFETY: the nested git.github handle is the same bridged surface as the
+      // top-level one — the legacy type carries it in both places.
+      git: { ...(base as { git?: object } | null)?.git, ...git, github: mergedGithub as never },
       fs: { ...(base as { fs?: object } | null)?.fs, ...fs },
     } as KoneDesktopApi;
     let replaced = false;
