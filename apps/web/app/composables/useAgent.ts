@@ -1592,7 +1592,7 @@ export function useAgent(options: UseAgentOptions) {
       }
     }, SWEEP_INTERVAL_MS);
   }
-  startSweep();
+  if (import.meta.client) startSweep();
 
   // The first thread — rehydrates the project's latest on its first start.
   // Only a genuinely first mount of this project spawns it: with the registry
