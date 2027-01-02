@@ -3240,43 +3240,6 @@ export type SkillStateResult = {
 /** `ok` covers the "nothing needed writing" cases too; `reason` says which. */
 export type StateWriteResult = { ok: boolean; wrotePath: string | null; reason: string };
 
-/** One thing worth telling the author about their SKILL.md. `message` is a
- *  finished sentence, not a rule name. */
-export type SkillFinding = {
-  id: string;
-  severity: "error" | "warning" | "info";
-  message: string;
-};
-
-/** How much of an agent's at-rest reading budget the skill's listing spends. */
-export type SkillCostFacts = {
-  descriptionChars: number;
-  listingChars: number;
-  overSpecCap: boolean;
-  overListingCap: boolean;
-};
-
-/** One informative fact about what a skill does. `detail` carries the
- *  specifics; `preview` shows decoded or redacted text where that is the
- *  point. */
-export type SkillSecuritySignal = {
-  id: string;
-  label: string;
-  detail: string | null;
-  preview: string | null;
-};
-
-/** `limitation` states plainly what this reading cannot tell the user, so the
- *  signals are never mistaken for a verdict. */
-export type SkillSignals = {
-  cost: SkillCostFacts;
-  security: SkillSecuritySignal[];
-  limitation: string;
-};
-
-/** Where a skill came from — the scan knows this and the path does not. */
-export type SkillSignalsContext = { origin: string; scope: SkillEntry["scope"] };
-
 /** One surgical frontmatter edit: set replaces the key's line, delete removes
  *  it. The body is preserved byte for byte either way. */
 export type SkillFrontmatterEdit =
@@ -3327,12 +3290,6 @@ export type KoneAgentSkillsApi = {
     pluginIdOrDir: string,
     enabled: boolean,
   ) => Promise<InternalSkillsSettings>;
-  /** Check one SKILL.md against the authoring rules. An unreadable path yields
-   *  no findings. */
-  lint: (skillMdPath: string) => Promise<SkillFinding[]>;
-  /** Derive context cost and the honest signals about what a skill does.
-   *  Resolves to null when the file cannot be read. */
-  signals: (skillMdPath: string, context: SkillSignalsContext) => Promise<SkillSignals | null>;
   /** Edit frontmatter keys in place, leaving the body untouched. */
   editFrontmatter: (
     skillMdPath: string,
