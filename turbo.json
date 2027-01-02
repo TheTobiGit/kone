@@ -11,8 +11,7 @@
       ],
       "inputs": [
         "$TURBO_DEFAULT$",
-        ".env*",
-        "../../packages/git-core/src/**"
+        ".env*"
       ],
       "outputs": [
         "dist/**",
@@ -46,8 +45,7 @@
         "^check-types"
       ],
       "inputs": [
-        "$TURBO_DEFAULT$",
-        "../../packages/git-core/src/**"
+        "$TURBO_DEFAULT$"
       ]
     },
     "test": {
@@ -55,8 +53,7 @@
         "^test"
       ],
       "inputs": [
-        "$TURBO_DEFAULT$",
-        "../../packages/git-core/src/**"
+        "$TURBO_DEFAULT$"
       ]
     },
     "dev": {
