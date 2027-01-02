@@ -22,7 +22,6 @@
   },
   "devDependencies": {
     "@electron/rebuild": "^4.2.0",
-    "@kone/agent-core": "workspace:*",
     "@kone/config": "workspace:*",
     "@kone/git-core": "workspace:*",
     "@kone/protocol": "workspace:*",

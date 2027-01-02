@@ -15,8 +15,8 @@
   },
   "dependencies": {
     "@kone/t3-client": "workspace:*",
-    "ws": "^8.18.3",
-    "@kone/agent-core": "workspace:*"
+    "@kone/protocol": "workspace:*",
+    "ws": "^8.18.3"
   },
   "devDependencies": {
     "@kone/config": "workspace:*",

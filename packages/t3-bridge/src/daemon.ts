@@ -19,7 +19,7 @@ type Wire = any;
 // agent-core is a workspace dependency, but compiling its whole source tree through this
 // package's narrower Bun types exposes unrelated fetch-type drift. Keep the export writer
 // runtime-linked here while the daemon's public wire remains structural.
-const writeThreadExport = createRequire(import.meta.url)("@kone/agent-core/threadExport").exportThread as (
+const writeThreadExport = createRequire(import.meta.url)("./threadExport.ts").exportThread as (
   store: never,
   threadId: string,
   format: string,
