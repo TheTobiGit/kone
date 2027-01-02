@@ -687,6 +687,14 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.skillMutate({ action: "trash", skillDir: text(args[0]) });
       case "history.profileStats":
         return await this.profileStats({ timeZone: text(args[0]) || "UTC" });
+      case "providerSignIn.authStart":
+        return await this.providerAuthStart(asObject(args[0]));
+      case "providerSignIn.authRespond":
+        return await this.providerAuthRespond(asObject(args[0]));
+      case "providerSignIn.authComplete":
+        return await this.providerAuthComplete(asObject(args[0]));
+      case "providerSignIn.authCancel":
+        return await this.providerAuthCancel(asObject(args[0]));
       case "studio.load":
         return await this.studioLoad();
       case "studio.save":

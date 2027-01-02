@@ -1798,6 +1798,22 @@ export class T3KoneBackend {
     return asObject(result);
   }
 
+  async providerAuthStart(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("provider.auth.start", input));
+  }
+
+  async providerAuthRespond(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("provider.auth.respond", input));
+  }
+
+  async providerAuthComplete(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("provider.auth.complete", input));
+  }
+
+  async providerAuthCancel(input: Wire): Promise<Wire> {
+    return asObject(await this.rpc.call("provider.auth.cancel", input));
+  }
+
   async serverHomeDirectory(): Promise<string | null> {
     const config = asObject(await this.rpc.call("server.getConfig", {}));
     const home = text(config.homeDirectory);
