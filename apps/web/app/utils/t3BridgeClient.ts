@@ -1816,25 +1816,25 @@ export function createT3KoneAgentApiParts(
   const inventoryUnavailable = (error: unknown): boolean =>
     error instanceof Error && error.message.includes("Unknown request tag: kone.inventoryScan");
   const canonicalScan = async (projectPath: string | string[] | null): Promise<AgentInventory> => {
+    const projectPaths = Array.isArray(projectPath) ? projectPath : projectPath ? [projectPath] : [];
     try {
       if (directBackend) {
+        // SAFETY: the server encodes answers through the KoneAgentInventory wire
+        // schema, which mirrors this type field-for-field by construction.
         return (await directOrDaemon(
-          () => directBackend.inventoryScan({
-            projectPaths: Array.isArray(projectPath)
-              ? projectPath.filter((p): p is string => typeof p === "string")
-              : typeof projectPath === "string" && projectPath !== ""
-                ? [projectPath]
-                : [],
-          }),
+          () => directBackend.inventoryScan({ projectPaths }),
           () => call("inventory.scan", [projectPath]),
         )) as AgentInventory;
       }
+      // SAFETY: same wire-schema mirror as the direct path above.
       return (await call("inventory.scan", [projectPath])) as AgentInventory;
     } catch (error) {
       if (!inventoryUnavailable(error) || !fallback?.inventory?.scan) throw error;
       return await fallback.inventory.scan(projectPath);
     }
   };
+  // SAFETY: scan and readSkill satisfy the inventory contract canonical-first;
+  // every other member passes through from the fallback unchanged.
   const inventory = {
     ...fallback?.inventory,
     scan: canonicalScan,
