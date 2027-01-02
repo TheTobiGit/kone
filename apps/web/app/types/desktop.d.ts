@@ -1505,6 +1505,12 @@ export type CreateHandoffInput = {
     provider: ProviderKind;
     model?: string;
     effort?: string;
+    /** Explicit service tier for the continuation; null means the provider default
+     *  rather than inheriting a Fast tier from the source. */
+    serviceTier?: string | null;
+    /** Explicit context-window choice; null means the model default rather than
+     *  inheriting the source window. */
+    contextWindow?: string | null;
     mode?: InteractionMode;
   };
   /** Overrides the default (the source thread's title). */
@@ -2009,6 +2015,22 @@ export type RuntimeEvent =
       tasks: KoneTask[];
       revision: number;
       updatedAt: number;
+    })
+  // Another client changed the server-owned studio arrangement. Focus/zen are
+  // client-local and merged by the renderer; `clientId` lets the writer ignore
+  // its own echoed save.
+  | (AgentBaseEvent & {
+      type: "studio.updated";
+      layout: StudioLayout;
+      revision: number;
+      savedAt: number;
+      clientId: string | null;
+    })
+  // Server-owned worker presets or kind-level model rules changed. Re-read
+  // through the presets bridge; the revision is only a freshness marker.
+  | (AgentBaseEvent & {
+      type: "presets.updated";
+      revision: number;
     })
   // A crew board changed; `part` says what. Re-read with boardsList.
   | (AgentBaseEvent & {
@@ -2692,7 +2714,7 @@ export type PreviewTurnCheckpointResult =
   | { ok: true; wouldWrite: string[]; wouldDelete: string[] }
   | {
       ok: false;
-      reason: "missing" | "no-workdir" | "checkpoint-gone" | "failed";
+      reason: "missing" | "no-workdir" | "checkpoint-gone" | "shared-checkout" | "failed";
       detail?: string;
     };
 
@@ -2704,7 +2726,7 @@ export type RevertTurnCheckpointResult =
   | { ok: true }
   | {
       ok: false;
-      reason: "missing" | "no-workdir" | "busy" | "checkpoint-gone" | "failed";
+      reason: "missing" | "no-workdir" | "busy" | "checkpoint-gone" | "shared-checkout" | "failed";
       detail?: string;
     }
   | { ok: false; reason: "dirty"; wouldWrite: string[]; wouldDelete: string[] };
@@ -2746,9 +2768,6 @@ export type KoneAgentHistoryApi = {
   /** Pin (or unpin) a thread — pins live in the DB so they follow the thread
    *  across browser profiles. */
   setPinned: (threadId: string, pinned: boolean) => Promise<void>;
-  listThreadReferences: (ownerThreadId: string) => Promise<string[]>;
-  attachThreadReference: (ownerThreadId: string, targetThreadId: string) => Promise<boolean>;
-  detachThreadReference: (ownerThreadId: string, targetThreadId: string) => Promise<boolean>;
   /** Mark a thread done (you are finished with its claim on you), or take the
    *  mark off. Stored in the DB beside pins, so it follows the thread across
    *  profiles. Not archive: the thread stays in the live list, and it starts
@@ -3218,43 +3237,6 @@ export type SkillStateResult = {
 /** `ok` covers the "nothing needed writing" cases too; `reason` says which. */
 export type StateWriteResult = { ok: boolean; wrotePath: string | null; reason: string };
 
-/** One thing worth telling the author about their SKILL.md. `message` is a
- *  finished sentence, not a rule name. */
-export type SkillFinding = {
-  id: string;
-  severity: "error" | "warning" | "info";
-  message: string;
-};
-
-/** How much of an agent's at-rest reading budget the skill's listing spends. */
-export type SkillCostFacts = {
-  descriptionChars: number;
-  listingChars: number;
-  overSpecCap: boolean;
-  overListingCap: boolean;
-};
-
-/** One informative fact about what a skill does. `detail` carries the
- *  specifics; `preview` shows decoded or redacted text where that is the
- *  point. */
-export type SkillSecuritySignal = {
-  id: string;
-  label: string;
-  detail: string | null;
-  preview: string | null;
-};
-
-/** `limitation` states plainly what this reading cannot tell the user, so the
- *  signals are never mistaken for a verdict. */
-export type SkillSignals = {
-  cost: SkillCostFacts;
-  security: SkillSecuritySignal[];
-  limitation: string;
-};
-
-/** Where a skill came from — the scan knows this and the path does not. */
-export type SkillSignalsContext = { origin: string; scope: SkillEntry["scope"] };
-
 /** One surgical frontmatter edit: set replaces the key's line, delete removes
  *  it. The body is preserved byte for byte either way. */
 export type SkillFrontmatterEdit =
@@ -3305,12 +3287,6 @@ export type KoneAgentSkillsApi = {
     pluginIdOrDir: string,
     enabled: boolean,
   ) => Promise<InternalSkillsSettings>;
-  /** Check one SKILL.md against the authoring rules. An unreadable path yields
-   *  no findings. */
-  lint: (skillMdPath: string) => Promise<SkillFinding[]>;
-  /** Derive context cost and the honest signals about what a skill does.
-   *  Resolves to null when the file cannot be read. */
-  signals: (skillMdPath: string, context: SkillSignalsContext) => Promise<SkillSignals | null>;
   /** Edit frontmatter keys in place, leaving the body untouched. */
   editFrontmatter: (
     skillMdPath: string,
@@ -3399,11 +3375,6 @@ export type KoneAgentApi = {
    *  window's. Ignore a snapshot whose revision is not newer. Returns an
    *  unsubscribe fn. */
   onSettingsChanged: (cb: (snapshot: ProviderSettingsSnapshot) => void) => () => void;
-  /** The provider's handoff history cap in tokens. */
-  getHandoffBudget: (provider: ProviderKind) => Promise<number>;
-  /** Set one provider's handoff history cap; merges and resolves to the
-   *  updated full map. */
-  setHandoffBudget: (provider: ProviderKind, cap: number) => Promise<ProviderSettingsMap>;
   /** How each provider's CLI is installed, and whether it's behind. Passing
    *  `checkLatest: false` keeps it entirely local (no registry call). */
   maintenance: (options?: {
@@ -3413,13 +3384,6 @@ export type KoneAgentApi = {
   /** Update one provider's CLI through the channel that installed it, then
    *  re-probe. Resolves with the transcript and the refreshed surface. */
   updateProvider: (provider: ProviderKind) => Promise<ProviderUpdateResult>;
-  /** Run the thread-retention sweep now rather than on its timer; quiet
-   *  threads settle while someone is looking. Resolves when the pass ends. */
-  sweepRetention: () => Promise<void>;
-  /** Days an unused worktree is kept before cleanup removes it; null is off. */
-  worktreeCleanupDays: () => Promise<number | null>;
-  /** Save the cleanup window and run a pass; answers the stored value. */
-  setWorktreeCleanupDays: (days: number | null) => Promise<number | null>;
   /** Persisted conversation history (read-only). */
   history: KoneAgentHistoryApi;
   /** Ranged token/cost accounting over the same per-turn rows history is built
@@ -3514,6 +3478,9 @@ export type KoneAgentApi = {
   uploadAttachment: (input: UploadAttachmentInput) => Promise<ChatAttachment>;
   /** Forget an uploaded file that was never sent with an answer. */
   discardAttachment: (threadId: string, attachmentId: string) => Promise<boolean>;
+  /** A short-lived URL that can read an attachment's bytes, when the active
+   *  backend stores attachments remotely rather than in kone's local store. */
+  getAttachmentUrl?: (attachmentId: string) => Promise<string | null>;
   /** Return the verified absolute path on disk for an attachment ID. */
   getAttachmentPath: (attachmentId: string) => Promise<string | null>;
   /** Reveal an attachment in the host's file manager (Finder / Explorer). */
@@ -3521,6 +3488,9 @@ export type KoneAgentApi = {
   /** A shown visual's HTML as the agent wrote it, or null when the id names
    *  no stored visual. */
   readVisualSource: (attachmentId: string) => Promise<string | null>;
+  /** A server-minted inline document URL for a canonical html_render visual —
+   *  the frame's src. Null where the server cannot serve it. */
+  visualDocumentUrl?: (attachmentId: string, title: string) => Promise<string | null>;
   /** Send a turn; resolves when accepted — output flows through onEvent. */
   sendTurn: (input: SendTurnInput) => Promise<TurnStartResult>;
   /** Trigger context compaction for a thread; resolves once the provider has
@@ -3863,6 +3833,8 @@ export type ScratchpadWriter = {
 
 export type ScratchpadDeleteInput = {
   scratchpadId: string;
+  /** Canonical server deletes are project-scoped; legacy local stores ignore this. */
+  projectPath?: string;
 };
 
 export type KoneScratchpadApi = {
@@ -4413,7 +4385,71 @@ export type KoneProjectEntry = {
   lastOpenedAt: number | null;
 };
 
+/** One structured interaction the server-side auth flow is waiting on. */
+export type CanonicalAuthInteraction =
+  | {
+      type: "browser";
+      id: string;
+      url: string;
+      requiresConsent: boolean;
+      acceptsCallback: boolean;
+      callbackKind: "url" | "code" | null;
+    }
+  | { type: "deviceCode"; id: string; url: string; userCode: string }
+  | { type: "terminal"; id: string; output: string }
+  | {
+      type: "credentials";
+      id: string;
+      fields: Array<{ name: string; label: string; secret: boolean }>;
+    }
+  | { type: "plaintextStorage"; id: string };
+
+/** The server-side auth state machine for one provider instance, parsed at
+ *  the bridge boundary. */
+export type CanonicalAuthMethod = {
+  id: string;
+  name: string;
+  description: string | null;
+  /** "agent" methods are browser/device flows; "credentials" collect a key. */
+  type: string;
+};
+
+export type CanonicalAuthState = {
+  phase: "idle" | "starting" | "waiting" | "verifying" | "succeeded" | "failed" | "cancelled";
+  flowId: string | null;
+  authorizationUrl: string | null;
+  message: string | null;
+  methods: CanonicalAuthMethod[];
+  interaction: CanonicalAuthInteraction | null;
+};
+
+/** The canonical server-driven provider sign-in surface, present only in
+ *  T3-direct mode. The auth state machine lives on the server; the client
+ *  subscribes, starts, answers interactions and cancels. */
+export type CanonicalSignInApi = {
+  available: boolean;
+  start: (instanceId: string, methodId?: string) => Promise<CanonicalAuthState>;
+  respond: (input: {
+    instanceId: string;
+    flowId: string;
+    interactionId: string;
+    response:
+      | { type: "browser"; action: "accept" | "decline" }
+      | { type: "terminal"; data: string }
+      | { type: "credentials"; values: Record<string, string> }
+      | { type: "plaintextStorage"; allow: boolean };
+  }) => Promise<CanonicalAuthState>;
+  complete: (input: { instanceId: string; flowId: string; callbackUrl: string }) => Promise<CanonicalAuthState>;
+  cancel: (input: { instanceId: string; flowId: string }) => Promise<CanonicalAuthState>;
+  /** Null in daemon mode: the desktop shell keeps its PTY sign-in there. */
+  subscribe: (
+    instanceId: string,
+    onState: (state: CanonicalAuthState) => void,
+  ) => (() => void) | null;
+};
+
 export type KoneDesktopApi = {
+  canonicalSignIn?: CanonicalSignInApi;
   platform: string;
   /** Hands the chosen appearance to the shell so native chrome follows it.
    *  `state` additionally mirrors which theme is painted, the scheme it

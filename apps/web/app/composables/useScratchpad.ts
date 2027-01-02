@@ -1,8 +1,13 @@
 import { onBeforeUnmount, ref, shallowRef, watch, type Ref } from "vue";
 import { useDebounceFn, useEventListener } from "@vueuse/core";
-import type { ScratchpadRecord, ScratchpadWriter } from "~/types/desktop";
+import type { ScratchpadWriter } from "~/types/desktop";
 import { normalizeTaskLists } from "~/utils/padMarkdown";
 import { isHighlightId, isTextColorId } from "~/utils/padColors";
+import {
+  deleteLocalScratchpad,
+  readLocalScratchpads,
+  saveLocalScratchpad,
+} from "~/utils/scratchpadLocalStore";
 
 export type Snippet = {
   /** Markdown — what the thread's capture bubble hands over. */
@@ -44,10 +49,6 @@ function uid(): string {
     : Math.random().toString(36).slice(2);
 }
 
-function storageKey(projectPath: string): string {
-  return `kone:scratchpad:${projectPath}`;
-}
-
 function markerKey(projectPath: string): string {
   return `kone:scratchpad-marker:${projectPath}`;
 }
@@ -78,27 +79,6 @@ function writeMarker(projectPath: string, marker: PadMarker): void {
   if (!import.meta.client) return;
   try {
     localStorage.setItem(markerKey(projectPath), JSON.stringify(marker));
-  } catch {
-    // best effort
-  }
-}
-
-function readLocal(projectPath: string): ScratchpadRecord[] {
-  if (!import.meta.client) return [];
-  try {
-    const raw = localStorage.getItem(storageKey(projectPath));
-    if (!raw) return [];
-    const records: ScratchpadRecord[] = JSON.parse(raw);
-    return Array.isArray(records) ? records : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeLocal(projectPath: string, records: ScratchpadRecord[]): void {
-  if (!import.meta.client) return;
-  try {
-    localStorage.setItem(storageKey(projectPath), JSON.stringify(records));
   } catch {
     // best effort
   }
@@ -189,24 +169,9 @@ export function useScratchpad(options: UseScratchpadOptions) {
       savedAt = saved?.savedAt ?? Date.now();
       revision = saved?.revision ?? revision;
     } else {
-      const list = readLocal(projectPath);
-      const idx = list.findIndex((r) => r.id === session.scratchpadId);
-      const now = Date.now();
-      const row: ScratchpadRecord = {
-        id: session.scratchpadId,
-        projectPath,
-        title: payload.title,
-        body: payload.body,
-        createdAt: idx >= 0 ? list[idx]!.createdAt : now,
-        updatedAt: now,
-        sortIndex: idx >= 0 ? list[idx]!.sortIndex : list.length,
-        revision: idx >= 0 ? list[idx]!.revision + 1 : 1,
-      };
-      if (idx >= 0) list[idx] = row;
-      else list.push(row);
-      writeLocal(projectPath, list);
-      savedAt = now;
-      revision = row.revision;
+      const saved = saveLocalScratchpad(payload);
+      savedAt = saved.savedAt;
+      revision = saved.revision;
     }
 
     session.savedAt = savedAt;
@@ -262,7 +227,7 @@ export function useScratchpad(options: UseScratchpadOptions) {
     hydrated.value = true;
     const projectPath = resolvePath();
     const api = bridge();
-    const records = api ? await api.list({ projectPath }) : readLocal(projectPath);
+    const records = api ? await api.list({ projectPath }) : readLocalScratchpads(projectPath);
     const sorted = [...records].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
     const keep = sorted[0];
     if (!keep) {
@@ -277,9 +242,9 @@ export function useScratchpad(options: UseScratchpadOptions) {
     const stale = sorted.slice(1);
     if (stale.length) {
       if (api) {
-        await Promise.all(stale.map((r) => api.delete({ scratchpadId: r.id })));
+        await Promise.all(stale.map((r) => api.delete({ scratchpadId: r.id, projectPath })));
       } else {
-        writeLocal(projectPath, [keep]);
+        for (const record of stale) deleteLocalScratchpad(projectPath, record.id);
       }
     }
   }

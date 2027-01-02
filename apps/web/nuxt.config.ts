@@ -94,6 +94,9 @@ export default defineNuxtConfig({
       koneBackend: process.env.KONE_BACKEND ?? "",
       t3BridgeUrl: process.env.KONE_T3_BRIDGE_URL ?? "",
       t3BridgeToken: process.env.KONE_BACKEND === "t3" ? process.env.KONE_T3_BRIDGE_TOKEN ?? "" : "",
+      t3ServerUrl: process.env.KONE_T3_SERVER_URL ?? "",
+      t3Replay: process.env.KONE_T3_REPLAY === "1",
+      t3ProjectAliasesJson: process.env.KONE_T3_PROJECT_ALIASES ?? "",
     },
   },
   nitro: isDesktop

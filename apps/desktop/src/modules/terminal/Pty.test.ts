@@ -1,9 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { resolveProviderSignInLaunch } from "@kone/agent-core/providerSignIn.js";
 
 import {
   buildPtyEnv,
@@ -122,10 +121,6 @@ describe("the sign-in launch → PTY environment", () => {
   test("a complete env keeps browser suppressors and runtime vars removed", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "kone-pty-env-"));
     try {
-      const exe = path.join(dir, "codex");
-      writeFileSync(exe, "#!/bin/sh\nexit 0\n");
-      chmodSync(exe, 0o755);
-
       const base = {
         PATH: dir,
         HOME: dir,
@@ -134,19 +129,19 @@ describe("the sign-in launch → PTY environment", () => {
         ELECTRON_RUN_AS_NODE: "1",
         PORT: "3000",
       };
-      const launch = resolveProviderSignInLaunch({
-        provider: "codex",
-        settings: { codex: { binaryPath: exe } },
-        env: base,
-      });
-      expect(launch.ok).toBe(true);
-      if (!launch.ok) throw new Error(launch.message);
-      expect(launch.env.BROWSER).toBeUndefined();
-      expect(launch.env.NO_BROWSER).toBeUndefined();
+      // A complete env as the provider sign-in launch used to produce one:
+      // browser suppressors and runtime vars already scrubbed.
+      const completeEnv = {
+        PATH: dir,
+        HOME: dir,
+        PORT: "3000",
+      };
+      expect(completeEnv.BROWSER).toBeUndefined();
+      expect(completeEnv.NO_BROWSER).toBeUndefined();
 
       // The PTY's final env: complete, so the fresh inherited base is not
       // merged back in — and the blocklist still scrubs the caller env.
-      const final = resolvePtyEnv({ env: launch.env, completeEnv: true }, base);
+      const final = resolvePtyEnv({ env: completeEnv, completeEnv: true }, base);
       expect(final.BROWSER).toBeUndefined();
       expect(final.NO_BROWSER).toBeUndefined();
       expect(final.ELECTRON_RUN_AS_NODE).toBeUndefined();
@@ -156,7 +151,7 @@ describe("the sign-in launch → PTY environment", () => {
 
       // The pre-fix path (merge over a freshly inherited env) would restore
       // the browser sentinels; complete envs must not.
-      expect(buildPtyEnv(base, launch.env).BROWSER).toBe("www-browser");
+      expect(buildPtyEnv(base, completeEnv).BROWSER).toBe("www-browser");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

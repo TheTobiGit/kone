@@ -11,6 +11,7 @@ import TerminalPane from "~/components/terminal/TerminalPane.vue";
 import { useModalExit } from "~/composables/useModalExit";
 import { useProviderSignIn } from "~/composables/useProviderSignIn";
 import { useSignInRun } from "~/composables/useSignInRun";
+import { useCanonicalSignInRun } from "~/composables/useCanonicalSignInRun";
 import { useSound } from "~/composables/useSound";
 import { PROVIDER_BRAND } from "~/utils/modelPicker";
 import type { ProviderKind } from "~/types/desktop";
@@ -50,6 +51,14 @@ const titleId = useId();
 const hintId = useId();
 
 const signIn = useSignInRun({ provider: props.provider, label });
+const canonicalSignIn = useCanonicalSignInRun({ provider: props.provider, label });
+/** Canonical mode: the server owns the auth flow and this card renders its
+ *  interactions (browser consent, callback paste, terminal relay, credential
+ *  forms). Available only in T3-direct mode; the desktop shell keeps the PTY
+ *  path because it actually works there. */
+const useCanonical = computed(
+  () => import.meta.client && window.koneDesktop?.canonicalSignIn?.available === true,
+);
 // The card reads the state and the resolved command; everything else it does
 // goes back through the run (`signIn.stop()`, `signIn.check()`).
 const { state, command, copied, display, finish, live, session, settled } = signIn;
@@ -70,13 +79,64 @@ const headerButtonEl = ref<HTMLButtonElement | null>(null);
 // ~/utils/signInFooter and tested there. The card only turns an action id into
 // a handler, so adding a phase adds a case to the pure mapping, not markup.
 
+// ── canonical derivation ────────────────────────────────────────────────────
+// The server-driven flow speaks the same phase vocabulary by design, but its
+// settled states carry different payloads (a server message, not an exit code
+// or a probed ProviderStatus), so the footer derives here instead of through
+// signInFooter — same line tones, same button ids, honest copy.
+const canon = canonicalSignIn;
+
+const canonicalFooter = computed(() => {
+  const phase = canon.phase.value;
+  const secondary: Array<{ id: SignInActionId; label: string; variant: "quiet"; disabled?: boolean }> = [];
+  const stopBtn = (disabled = false) => ({ id: "stop" as const, label: "Stop", variant: "quiet" as const, disabled });
+  let status: { text: string; tone: "idle" | "waiting" | "busy" | "ok" | "danger" | "muted" };
+  let primary: { id: SignInActionId; label: string; variant: "primary" | "outline"; disabled?: boolean };
+  switch (phase) {
+    case "idle":
+      status = { text: "Ready", tone: "idle" };
+      primary = { id: "run", label: "Sign in", variant: "primary" };
+      break;
+    case "starting":
+      status = { text: "Starting…", tone: "busy" };
+      secondary.push(stopBtn(true));
+      primary = { id: "run", label: "Sign in", variant: "primary", disabled: true };
+      break;
+    case "running":
+      status = { text: canon.interaction.value?.type === "terminal" ? "Answer in terminal" : "Waiting for browser", tone: "waiting" };
+      secondary.push(stopBtn());
+      primary = { id: "run", label: "Sign in", variant: "primary", disabled: true };
+      break;
+    case "checking":
+      status = { text: "Verifying…", tone: "busy" };
+      secondary.push(stopBtn());
+      primary = { id: "run", label: "Sign in", variant: "primary", disabled: true };
+      break;
+    case "verified":
+      status = { text: "Signed in", tone: "ok" };
+      primary = { id: "close", label: "Done", variant: "outline" };
+      break;
+    case "failed":
+      status = { text: canon.message.value ?? "Sign-in failed", tone: "danger" };
+      primary = { id: "run", label: "Try again", variant: "primary" };
+      break;
+    case "cancelled":
+      status = { text: "Sign-in stopped", tone: "muted" };
+      primary = { id: "run", label: "Try again", variant: "primary" };
+      break;
+  }
+  return { status, secondary, primary };
+});
+
 const footer = computed(() =>
-  signInFooter({
-    state: state.value,
-    finish: finish.value,
-    live: live.value,
-    copied: copied.value,
-  }),
+  useCanonical.value
+    ? canonicalFooter.value
+    : signInFooter({
+        state: state.value,
+        finish: finish.value,
+        live: live.value,
+        copied: copied.value,
+      }),
 );
 
 /** The dot stands in for an icon in idle, waiting and cancelled. */
@@ -208,13 +268,26 @@ function copyCommand(): void {
 
 /** The mapping names an intent; the card owns the effect. `satisfies` keeps the
  *  literal key set while still proving every action id has a handler. */
-const handlers = {
+const canonicalHandlers = {
+  run: () => {
+    cue("toggle");
+    void canon.start();
+  },
+  stop: () => void canon.stop(),
+  check: () => {},
+  copy: () => canon.copyUrl(),
+  close: requestClose,
+} satisfies Record<SignInActionId, () => void>;
+
+const legacyHandlers = {
   run: runLogin,
   stop: () => void signIn.stop(),
   check: () => void signIn.check(),
   copy: copyCommand,
   close: requestClose,
 } satisfies Record<SignInActionId, () => void>;
+
+const handlers = computed(() => (useCanonical.value ? canonicalHandlers : legacyHandlers));
 
 // A verified sign-in is the one outcome worth hearing from across the room;
 // the card's own close already has the dismissal cue. A settled state also
@@ -228,6 +301,58 @@ watch(settled, async (done) => {
   await nextTick();
   primaryEl.value?.focus();
 });
+
+// ── canonical interaction state ─────────────────────────────────────────────
+// Local input boxes for the paste-back callback and terminal relay. Browser
+// consent happens inline; the credential form binds one input per field.
+const callbackInput = ref("");
+const terminalInput = ref("");
+const credentialValues = ref<Record<string, string>>({});
+const terminalOutputEl = ref<HTMLElement | null>(null);
+
+watch(
+  () => canon.interaction.value?.type === "terminal" ? canon.interaction.value.output : null,
+  async () => {
+    await nextTick();
+    terminalOutputEl.value?.scrollTo({ top: terminalOutputEl.value.scrollHeight });
+  },
+);
+
+function openAuthorizationUrl(): void {
+  const url = canon.authorizationUrl.value ?? (canon.interaction.value && "url" in canon.interaction.value ? canon.interaction.value.url : null);
+  if (!url) return;
+  cue("toggle");
+  void canon.respondBrowser("accept");
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function submitCallback(): void {
+  void canon.completeCallback(callbackInput.value);
+  callbackInput.value = "";
+}
+
+function submitTerminalInput(): void {
+  const data = terminalInput.value;
+  if (!data) return;
+  void canon.writeTerminal(data + "\n");
+  terminalInput.value = "";
+}
+
+function submitCredentials(): void {
+  void canon.submitCredentials({ ...credentialValues.value });
+}
+
+function answerPlaintext(allow: boolean): void {
+  void canon.respondPlaintext(allow);
+}
+
+/** Terminal keys need to reach the relay as typed; Enter submits the line. */
+function onTerminalKeydown(event: KeyboardEvent): void {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    submitTerminalInput();
+  }
+}
 </script>
 
 <template>
@@ -264,28 +389,150 @@ watch(settled, async (done) => {
              between the two bands, whose scoops round its corners. Its height
              is fixed, so the card never moves between states. -->
         <div ref="wellEl" class="signin-term" role="group" aria-label="Login terminal" :aria-describedby="hintId">
-          <TerminalPane
-            v-if="session"
-            ref="paneEl"
-            :session="session"
-            :escape-key="leaveTerminal"
-            screen-reader-mode
-            aria-label="Sign-in terminal input"
-            :aria-described-by="hintId"
-            @write="writeTerminal"
-            @resize="resizeTerminal"
-          />
-          <!-- Nothing started: the terminal shows the command at its prompt, as
-               if it had been typed and was waiting for Enter. Not once the card
-               is exiting — the PTY is already gone, and the prompt popping back
-               in would flash under the fade. -->
-          <div v-else-if="!closing" class="signin-preview" aria-hidden="true">
-            <div class="signin-preview__cwd">{{ command?.cwd ?? "~" }}</div>
-            <div class="signin-preview__cmd">
-              <span class="signin-prompt">❯</span> {{ display }}<span class="signin-preview__cursor" />
+          <!-- Canonical mode: the server runs the flow and streams structured
+               interactions; the card renders whichever one is live. -->
+          <div v-if="useCanonical" class="signin-canonical">
+            <!-- idle: the invitation, mirroring the PTY preview's role. -->
+            <div v-if="canon.phase.value === 'idle'" class="signin-preview" aria-hidden="true">
+              <div class="signin-preview__cwd">canonical auth</div>
+              <div class="signin-preview__cmd">
+                <span class="signin-prompt">❯</span> sign in on the server<span class="signin-preview__cursor" />
+              </div>
+            </div>
+
+            <!-- browser: consent, the link, and the paste-back when the flow
+                 expects the final redirect or one-time code. -->
+            <div v-else-if="canon.interaction.value?.type === 'browser'" class="signin-flow">
+              <p class="signin-flow__lede">Finish sign-in in your browser.</p>
+              <div class="signin-flow__row">
+                <button type="button" class="signin-primary" @click="openAuthorizationUrl">Open browser</button>
+                <button type="button" class="picker-action text-muted" @click="canon.copyUrl()">
+                  {{ canon.copied.value ? "Copied" : "Copy link" }}
+                </button>
+              </div>
+              <div v-if="canon.interaction.value.acceptsCallback" class="signin-flow__paste">
+                <label class="signin-flow__label" for="signin-callback">
+                  Paste the {{ canon.interaction.value.callbackKind === "code" ? "code" : "redirect URL" }} here
+                </label>
+                <div class="signin-flow__row">
+                  <input
+                    id="signin-callback"
+                    v-model="callbackInput"
+                    type="text"
+                    class="signin-flow__input"
+                    autocomplete="off"
+                    spellcheck="false"
+                    @keydown.enter.prevent="submitCallback"
+                  />
+                  <button type="button" class="picker-action text-muted" :disabled="!callbackInput.trim()" @click="submitCallback">
+                    Submit
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- deviceCode: the code is the artifact; the URL is where it goes. -->
+            <div v-else-if="canon.interaction.value?.type === 'deviceCode'" class="signin-flow">
+              <p class="signin-flow__lede">Enter this code at the verification page.</p>
+              <p class="signin-flow__code">{{ canon.interaction.value.userCode }}</p>
+              <div class="signin-flow__row">
+                <button type="button" class="signin-primary" @click="openAuthorizationUrl">Open verification page</button>
+                <button type="button" class="picker-action text-muted" @click="canon.copyUrl()">
+                  {{ canon.copied.value ? "Copied" : "Copy link" }}
+                </button>
+              </div>
+            </div>
+
+            <!-- terminal: read-only relay output plus a line input whose
+                 contents go to the server's CLI byte-for-byte. -->
+            <div v-else-if="canon.interaction.value?.type === 'terminal'" class="signin-flow signin-flow--terminal">
+              <pre ref="terminalOutputEl" class="signin-flow__output">{{ canon.interaction.value.output }}</pre>
+              <div class="signin-flow__row">
+                <input
+                  v-model="terminalInput"
+                  type="text"
+                  class="signin-flow__input"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-label="Terminal input"
+                  @keydown="onTerminalKeydown"
+                />
+                <button type="button" class="picker-action text-muted" :disabled="!terminalInput" @click="submitTerminalInput">
+                  Send
+                </button>
+              </div>
+            </div>
+
+            <!-- credentials: one input per field, secret fields masked. -->
+            <div v-else-if="canon.interaction.value?.type === 'credentials'" class="signin-flow">
+              <p class="signin-flow__lede">Enter your credentials.</p>
+              <div v-for="field in canon.interaction.value.fields" :key="field.name" class="signin-flow__field">
+                <label class="signin-flow__label" :for="`signin-cred-${field.name}`">{{ field.label }}</label>
+                <input
+                  :id="`signin-cred-${field.name}`"
+                  v-model="credentialValues[field.name]"
+                  :type="field.secret ? 'password' : 'text'"
+                  class="signin-flow__input"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </div>
+              <div class="signin-flow__row">
+                <button type="button" class="signin-primary" @click="submitCredentials">Submit</button>
+              </div>
+            </div>
+
+            <!-- plaintextStorage: consent to store the credential unencrypted. -->
+            <div v-else-if="canon.interaction.value?.type === 'plaintextStorage'" class="signin-flow">
+              <p class="signin-flow__lede">
+                This server cannot store credentials securely. Continue and store the credential unencrypted?
+              </p>
+              <div class="signin-flow__row">
+                <button type="button" class="signin-primary" @click="answerPlaintext(true)">Allow</button>
+                <button type="button" class="picker-action text-muted" @click="answerPlaintext(false)">Refuse</button>
+              </div>
+            </div>
+
+            <!-- in flight but between interactions: starting or verifying. -->
+            <div v-else-if="canon.active.value" class="signin-flow">
+              <p class="signin-flow__lede">{{ canon.phase.value === "checking" ? "Verifying…" : "Starting…" }}</p>
+            </div>
+
+            <!-- settled states: the footer line carries the verdict; the body
+                 just rests. -->
+            <div v-else class="signin-preview" aria-hidden="true">
+              <div class="signin-preview__cwd">{{ canon.phase.value === "verified" ? "signed in" : canon.phase.value }}</div>
+              <div class="signin-preview__cmd">
+                <span class="signin-prompt">❯</span> {{ canon.message.value ?? "" }}
+              </div>
             </div>
           </div>
-          <p :id="hintId" class="signin-hint">Shift+Tab leaves the terminal.</p>
+
+          <!-- Legacy PTY mode, unchanged. -->
+          <template v-else>
+            <TerminalPane
+              v-if="session"
+              ref="paneEl"
+              :session="session"
+              :escape-key="leaveTerminal"
+              screen-reader-mode
+              aria-label="Sign-in terminal input"
+              :aria-described-by="hintId"
+              @write="writeTerminal"
+              @resize="resizeTerminal"
+            />
+            <!-- Nothing started: the terminal shows the command at its prompt, as
+                 if it had been typed and was waiting for Enter. Not once the card
+                 is exiting — the PTY is already gone, and the prompt popping back
+                 in would flash under the fade. -->
+            <div v-else-if="!closing" class="signin-preview" aria-hidden="true">
+              <div class="signin-preview__cwd">{{ command?.cwd ?? "~" }}</div>
+              <div class="signin-preview__cmd">
+                <span class="signin-prompt">❯</span> {{ display }}<span class="signin-preview__cursor" />
+              </div>
+            </div>
+          </template>
+          <p :id="hintId" class="signin-hint">{{ useCanonical ? "" : "Shift+Tab leaves the terminal." }}</p>
         </div>
 
         <!-- Footer band, welded to the card's lower edge with the scoops
@@ -604,4 +851,88 @@ watch(settled, async (done) => {
     animation: none;
   }
 }
+
+/* ── canonical flow body ──────────────────────────────────────────────────── */
+.signin-canonical {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.signin-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.signin-flow--terminal { min-height: 12rem; }
+.signin-flow__lede {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--ink);
+}
+.signin-flow__row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.signin-flow__paste {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+.signin-flow__label {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.signin-flow__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.375rem 0.5rem;
+  font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 0.8125rem;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
+  border-radius: 8px;
+  outline: none;
+}
+.signin-flow__input:focus {
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+.signin-flow__code {
+  margin: 0;
+  font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 1.5rem;
+  letter-spacing: 0.15em;
+  color: var(--ink);
+  text-align: center;
+  padding: 0.5rem;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  border-radius: 8px;
+}
+.signin-flow__output {
+  flex: 1 1 auto;
+  min-height: 6rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0.625rem 0.75rem;
+  font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, monospace);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-all;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  border-radius: 8px;
+}
+.signin-flow__field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
 </style>

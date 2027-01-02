@@ -16,8 +16,13 @@ import { shallowRef } from "vue";
 import type { ShallowRef } from "vue";
 import type { StudioLayout, StudioRow } from "~/types/studio";
 import { foldThreadPanes } from "~/utils/panes";
-
-const STORAGE_KEY = "kone:studio";
+import {
+  mergeStudioLocalState,
+  readLocalStudioPlane,
+  studioClientId,
+  writeLocalStudioPlane,
+  writeStudioLocalState,
+} from "~/utils/studioLocalStore";
 
 // The plane as last read or written, module-scoped so it outlives any component
 // that touched it. Consumers mount and unmount per project — <ProjectView> is
@@ -28,6 +33,19 @@ const STORAGE_KEY = "kone:studio";
 // been read the in-memory copy is authoritative.
 const planeRef = shallowRef<StudioLayout | null>(null);
 let docRead = false;
+let studioEventsInstalled = false;
+
+function installStudioEvents(): void {
+  if (!import.meta.client || studioEventsInstalled) return;
+  if (!window.koneDesktop?.agent.onEvent) return;
+  studioEventsInstalled = true;
+  window.koneDesktop.agent.onEvent((event) => {
+    if (event.type !== "studio.updated") return;
+    if (event.clientId !== null && event.clientId === studioClientId()) return;
+    planeRef.value = mergeStudioLocalState(event.layout);
+    docRead = true;
+  });
+}
 
 /** The plane itself, for consumers that work across rows rather than within one
  *  (the vertical axis and the row rail). Read-only on purpose: every write goes
@@ -63,6 +81,7 @@ function writeThrough(next: StudioLayout): void {
   // the state the next visit should come back to.
   planeRef.value = next;
   docRead = true;
+  writeStudioLocalState(next);
   const api = import.meta.client ? window.koneDesktop?.studio : undefined;
   if (api) {
     void api.save({ layout: next }).catch(() => {
@@ -70,12 +89,7 @@ function writeThrough(next: StudioLayout): void {
     });
     return;
   }
-  if (!import.meta.client) return;
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // best effort — a full/blocked store just loses the layout, never throws.
-  }
+  writeLocalStudioPlane(next);
 }
 
 /** An empty plane. The shape a first run, a cleared store, and a rejected read
@@ -90,23 +104,15 @@ export function useStudioPersistence(projectPath: string | (() => string)) {
   const bridge = () => (import.meta.client ? window.koneDesktop?.studio : undefined);
 
   function readLocal(): StudioLayout | null {
-    if (!import.meta.client) return null;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return null;
-      // The key is written only by this module's writeThrough; the version gate is
-      // the contract check on whatever comes back.
-      const parsed: StudioLayout | null = JSON.parse(raw);
-      if (!parsed || parsed.version !== 2 || !Array.isArray(parsed.rows)) return null;
-      return parsed;
-    } catch {
-      return null;
-    }
+    // The key is written only by this module's writeThrough; the version gate in
+    // the store helper is the contract check on whatever comes back.
+    return readLocalStudioPlane();
   }
 
   /** The whole plane, read once per run. */
   async function loadPlane(): Promise<StudioLayout> {
     if (docRead) return planeRef.value ?? emptyPlane();
+    installStudioEvents();
     const api = bridge();
     if (api) {
       try {

@@ -22,9 +22,18 @@ export const VISUAL_PREVIEW_TOOL_NAME = "visual_preview";
  *  recorded then still hold calls under it, and they still draw. */
 const LEGACY_SHOW_TOOL_NAME = "page_show";
 
-/** Whether a tool call by this name shows a visual. */
+/** Canonical T3 threads record the feature under the server's own tool name:
+ *  same document, same frame, measured server-side. */
+export const CANONICAL_SHOW_TOOL_NAME = "html_render";
+
+/** The namespaces canonical T3 threads record their in-thread MCP tools under. */
+const MCP_NAMESPACE_PATTERN = /^mcp__t3[-_]code__/;
+
+/** Whether a tool call by this name shows a visual — under kone's names or
+ *  canonical T3's, namespaced as providers record them or bare. */
 export function isVisualShowToolName(name: string): boolean {
-  return name === VISUAL_SHOW_TOOL_NAME || name === LEGACY_SHOW_TOOL_NAME;
+  const bare = name.replace(MCP_NAMESPACE_PATTERN, "");
+  return bare === VISUAL_SHOW_TOOL_NAME || bare === LEGACY_SHOW_TOOL_NAME || bare === CANONICAL_SHOW_TOOL_NAME;
 }
 
 /** A turn that keeps showing visuals is almost certainly looping: past this
@@ -80,13 +89,20 @@ const MeasuredHeightsSchema = z
   );
 
 const VisualRefSchema = z.object({
-  attachmentId: z.string().regex(/^att_[0-9a-f-]+$/),
+  // Legacy kone ids are att_<hex>; canonical T3 ids are <thread-segment>-<uuid>-<ext>.
+  // The id is only ever a lookup key, never parsed, so the shape is not narrowed here.
+  attachmentId: z.string().min(1),
   title: z.string().min(1).max(VISUAL_MAX_TITLE_LENGTH),
   /** The frame's height before the visual has reported its own. */
   height: z.number(),
   /** The heights the visual needed at VISUAL_MEASURE_WIDTHS. Absent when the
    *  host could not render it off screen, or it took too long to. */
   heights: MeasuredHeightsSchema.optional(),
+  /** Set when the record is canonical T3's html_render rather than kone's
+   *  visual_show: the document speaks canonical's frame dialect (its theme
+   *  fragment key, variable names and image/key method names), and the server
+   *  serves it inline rather than the local visual scheme. */
+  canonical: z.literal(true).optional(),
 });
 
 export type VisualRef = z.infer<typeof VisualRefSchema>;
@@ -119,19 +135,55 @@ export function formatVisualShown(visual: VisualRef): string {
 
 /** The visual a result text records, or null for anything else — a failed
  *  call's error, a cancel, an in-progress input dump. */
+/** Canonical T3's html_render answers `{ htmlRender: reference, message }` —
+ *  the reference already carries the measured heights the server rendered. */
+const CanonicalVisualShownSchema = z.object({
+  htmlRender: VisualRefSchema,
+});
+
+function visualFromRef(ref: z.infer<typeof VisualRefSchema>): VisualRef {
+  return { ...ref, height: clampVisualHeight(ref.height) };
+}
+
+/** The result payload as a value: bare JSON, or the MCP content envelope a
+ *  provider namespaces its tool results into (text blocks, joined). Both
+ *  spellings end up candidates for either schema. */
+function resultCandidates(text: string): unknown[] {
+  try {
+    // SAFETY: JSON.parse yields whatever the text held; the zod schemas below
+    // are the only gate before a value is trusted.
+    const parsed = JSON.parse(text) as unknown;
+    const candidates: unknown[] = [parsed];
+    // Non-objects fail this envelope parse harmlessly; only the MCP content
+    // spelling contributes a second candidate.
+    const envelope = z
+      .object({ content: z.array(z.object({ text: z.string().optional() })) })
+      .safeParse(parsed);
+    if (envelope.success) {
+      const joined = envelope.data.content.map((block) => block.text ?? "").join("");
+      try {
+        // SAFETY: same gate as the outer parse — the zod schemas in
+        // parseVisualShown are the only trust boundary.
+        candidates.push(JSON.parse(joined) as unknown);
+      } catch {
+        // a content envelope whose text is not JSON carries no visual
+      }
+    }
+    return candidates;
+  } catch {
+    return [];
+  }
+}
+
 export function parseVisualShown(text: string | null | undefined): VisualRef | null {
   if (!text) return null;
-  let parsed: unknown;
-  try {
-    // SAFETY: JSON.parse yields whatever the text held; the zod schema below
-    // is the only gate before the value is trusted.
-    parsed = JSON.parse(text) as unknown;
-  } catch {
-    return null;
+  for (const candidate of resultCandidates(text)) {
+    const legacy = VisualShownSchema.safeParse(candidate);
+    if (legacy.success) return visualFromRef(legacy.data.visual);
+    const canonical = CanonicalVisualShownSchema.safeParse(candidate);
+    if (canonical.success) return { ...visualFromRef(canonical.data.htmlRender), canonical: true as const };
   }
-  const result = VisualShownSchema.safeParse(parsed);
-  if (!result.success) return null;
-  return { ...result.data.visual, height: clampVisualHeight(result.data.visual.height) };
+  return null;
 }
 
 /** The taller of the heights measured at the nearest widths either side. */
@@ -596,6 +648,158 @@ export type VisualKeyPress = z.output<typeof VisualKeyMessageSchema>["params"];
  *  an image opened, the reader pressed a key the visual did nothing with, or
  *  the stored visual is gone. Anything else a visual posts parses as none of
  *  these and is ignored. */
+// ── canonical T3's html_render dialect ─────────────────────────────────────
+//
+// Canonical documents speak the same MCP-apps envelope kone's visuals do — the
+// size, link and host-context method names are literally identical — with three
+// differences: the theme fragment key is t3-theme, images and keys report under
+// t3/notifications/*, the theme's variables use canonical's role names, and a
+// link click is a request the host must answer. A canonical document is served
+// by the server inline; nothing local is involved.
+
+export const CANONICAL_THEME_FRAGMENT_KEY = "t3-theme";
+const CANONICAL_KEY_DOWN = "t3/notifications/keydown";
+const CANONICAL_OPEN_IMAGE = "t3/notifications/open-image";
+
+/** Canonical's theme roles, filled from kone's. Roles kone has no answer for
+ *  are left to the document's own defaults rather than guessed. */
+export function canonicalThemeVariables(variables: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const map: Record<string, string> = {
+    "--background": "--ground",
+    "--foreground": "--ink",
+    "--muted": "--sunken",
+    "--muted-foreground": "--muted",
+    "--card": "--raised",
+    "--card-foreground": "--ink",
+    "--popover": "--overlay",
+    "--popover-foreground": "--ink",
+    "--secondary": "--chip",
+    "--secondary-foreground": "--ink",
+    "--border": "--line",
+    "--input": "--field",
+    "--ring": "--focus",
+    "--primary": "--accent",
+    "--primary-foreground": "--accent-ink",
+    "--accent": "--accent",
+    "--accent-foreground": "--accent-ink",
+    "--accent-surface": "--accent-wash",
+    "--accent-surface-foreground": "--accent-ink",
+    "--destructive": "--danger",
+    "--destructive-foreground": "--accent-ink",
+    "--warning": "--warn",
+    "--warning-foreground": "--ink",
+    "--warning-surface": "--band",
+    "--success": "--ok",
+    "--info": "--highlight",
+    "--code-background": "--code-bg",
+    "--chart-1": "--accent",
+    "--chart-2": "--accent-2",
+    "--chart-3": "--highlight",
+    "--chart-4": "--ok",
+    "--chart-5": "--danger",
+  };
+  for (const [canonicalName, koneName] of Object.entries(map)) {
+    const value = variables[koneName];
+    if (value) out[canonicalName] = value;
+  }
+  if (variables["--font-sans"]) out["--font-sans"] = variables["--font-sans"];
+  if (variables["--font-mono"]) out["--font-mono"] = variables["--font-mono"];
+  return out;
+}
+
+/** The initial theme as a canonical document reads it off its address. */
+export function canonicalVisualThemeFragment(theme: VisualTheme): string {
+  const variables = canonicalThemeVariables(theme.variables);
+  return `#${CANONICAL_THEME_FRAGMENT_KEY}=${encodeURIComponent(JSON.stringify({ appearance: theme.appearance, variables }))}`;
+}
+
+/** A theme update as a canonical document hears it. */
+export function canonicalVisualThemeMessage(theme: VisualTheme) {
+  return {
+    jsonrpc: "2.0" as const,
+    method: HOST_CONTEXT_CHANGED,
+    params: { theme: theme.appearance, styles: { variables: canonicalThemeVariables(theme.variables) } },
+  };
+}
+
+/** The answer a canonical document's open-link request waits for. */
+export function canonicalLinkResult(id: string | number) {
+  return { jsonrpc: "2.0" as const, id, result: {} };
+}
+
+const CanonicalSizeMessageSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  method: z.literal(SIZE_CHANGED),
+  params: z.object({ height: z.number().finite().positive() }),
+});
+
+const CanonicalLinkMessageSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.union([z.string(), z.number()]),
+  method: z.literal(OPEN_LINK),
+  params: z.object({ url: z.string().regex(/^https?:\/\//i) }),
+});
+
+const CanonicalKeyMessageSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  method: z.literal(CANONICAL_KEY_DOWN),
+  params: z.object({
+    key: z.string().min(1).max(32),
+    code: z.string().max(32).optional(),
+    metaKey: z.boolean().optional(),
+    ctrlKey: z.boolean().optional(),
+    shiftKey: z.boolean().optional(),
+    altKey: z.boolean().optional(),
+  }),
+});
+
+const CanonicalImageMessageSchema = z.object({
+  jsonrpc: z.literal("2.0"),
+  method: z.literal(CANONICAL_OPEN_IMAGE),
+  params: z.object({
+    src: z.string().optional(),
+    name: z.string().optional(),
+  }),
+});
+
+export type CanonicalFrameMessage =
+  | { kind: "size"; height: number }
+  | { kind: "link"; id: string | number; url: string }
+  | { kind: "escape" }
+  | { kind: "key"; press: VisualKeyPress }
+  | { kind: "image"; src: string | null; alt: string };
+
+/** One postMessage from a canonical document, or null for anything the host
+ *  does not act on — methods canonical adds later pass through as no-ops. */
+// oxlint-disable-next-line anti-slop/no-unknown-parameters -- postMessage data is unknown by definition; the zod schemas inside are the parse boundary
+export function parseCanonicalFrameMessage(data: unknown): CanonicalFrameMessage | null {
+  const size = CanonicalSizeMessageSchema.safeParse(data);
+  if (size.success) return { kind: "size", height: size.data.params.height };
+  const link = CanonicalLinkMessageSchema.safeParse(data);
+  if (link.success) return { kind: "link", id: link.data.id, url: link.data.params.url };
+  const key = CanonicalKeyMessageSchema.safeParse(data);
+  if (key.success) {
+    if (key.data.params.key === "Escape") return { kind: "escape" };
+    return {
+      kind: "key",
+      press: {
+        key: key.data.params.key,
+        code: key.data.params.code ?? "",
+        metaKey: key.data.params.metaKey === true,
+        ctrlKey: key.data.params.ctrlKey === true,
+        shiftKey: key.data.params.shiftKey === true,
+        altKey: key.data.params.altKey === true,
+      },
+    };
+  }
+  const image = CanonicalImageMessageSchema.safeParse(data);
+  if (image.success) {
+    return { kind: "image", src: image.data.params.src ?? null, alt: image.data.params.name ?? "" };
+  }
+  return null;
+}
+
 export const VisualFrameMessageSchema = z.union([
   VisualSizeMessageSchema.transform((message) => ({ kind: "size" as const, height: message.params.height })),
   VisualLinkMessageSchema.transform((message) => ({ kind: "link" as const, url: webUrl(message.params.url) })),

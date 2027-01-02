@@ -21,7 +21,7 @@ import {
   inspectSubprocessActivityInSnapshot,
   killProcessTree,
   type ProcessChildrenMap,
-} from "@kone/git-core/processTree.js";
+} from "../../lib/processTree.js";
 import path from "node:path";
 import { createModeReplayTracker, type ModeReplayTracker } from "./modeReplay.js";
 import { sanitizeTerminalHistoryChunk } from "./sanitize.js";

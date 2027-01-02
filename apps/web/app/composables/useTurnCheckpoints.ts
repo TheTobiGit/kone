@@ -31,6 +31,8 @@ export function checkpointFailureMessage(
       return "Restoring would overwrite uncommitted work.";
     case "failed":
       return result.detail ? `Restore failed — ${result.detail}` : "Restore failed.";
+    default:
+      return "Restore failed.";
   }
 }
 

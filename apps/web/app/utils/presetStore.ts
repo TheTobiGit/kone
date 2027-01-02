@@ -49,6 +49,16 @@ function bridge() {
 
 /** In flight while the first hydrate is still running. Writes wait on it. */
 let hydrating: Promise<void> | null = null;
+let presetEventsInstalled = false;
+
+function installPresetEvents(): void {
+  if (!import.meta.client || presetEventsInstalled) return;
+  if (!window.koneDesktop?.agent.onEvent) return;
+  presetEventsInstalled = true;
+  window.koneDesktop.agent.onEvent((event) => {
+    if (event.type === "presets.updated") void hydratePresets().catch(() => {});
+  });
+}
 
 /** Load the presets. Idempotent per app run; call it wherever they are first
  *  read. With no bridge the local cache is left as it stands. */
@@ -60,6 +70,7 @@ export function hydratePresets(): Promise<void> {
 }
 
 async function runHydrate(): Promise<void> {
+  installPresetEvents();
   const api = bridge();
   if (api) presetRows.value = ordered(await api.list());
 }
@@ -102,7 +113,7 @@ export async function insertPreset(
 ): Promise<SubagentPresetRecord | null> {
   await hydrating;
   const api = bridge();
-  if (!api) return insertLocal(input);
+  if (!api) return insertLocalPreset(input);
   const row = await api.create(sendable(input));
   if (row) applyRow(row);
   return row;
@@ -117,7 +128,7 @@ export async function patchPreset(
   await hydrating;
   // Applied here first so the pane redraws on the keystroke rather than on the
   // round trip; the authoritative row replaces it a moment later.
-  const optimistic = patchLocal(presetId, patch);
+  const optimistic = patchLocalPreset(presetId, patch);
   const api = bridge();
   if (!api) return optimistic;
   const row = await api.update(sendable({ presetId, patch }));
@@ -132,9 +143,9 @@ export async function patchPreset(
 export async function removePreset(presetId: string): Promise<boolean> {
   await hydrating;
   const api = bridge();
-  if (!api) return removeLocal(presetId);
+  if (!api) return removeLocalPreset(presetId);
   const removed = await api.delete({ presetId });
-  if (removed) removeLocal(presetId);
+  if (removed) removeLocalPreset(presetId);
   return removed;
 }
 
@@ -174,7 +185,7 @@ function applyRow(row: SubagentPresetRecord): void {
   presetRows.value = ordered([...rest, row]);
 }
 
-function insertLocal(input: SubagentPresetCreateInput): SubagentPresetRecord | null {
+export function insertLocalPreset(input: SubagentPresetCreateInput): SubagentPresetRecord | null {
   const name = clamp(input.name, NAME_MAX);
   if (!name) return null;
   const now = Date.now();
@@ -193,7 +204,7 @@ function insertLocal(input: SubagentPresetCreateInput): SubagentPresetRecord | n
   return row;
 }
 
-function patchLocal(presetId: string, patch: SubagentPresetPatch): SubagentPresetRecord | null {
+export function patchLocalPreset(presetId: string, patch: SubagentPresetPatch): SubagentPresetRecord | null {
   const current = presetRows.value.find((row) => row.presetId === presetId);
   if (!current) return null;
   const next = { ...current, updatedAt: Date.now() };
@@ -217,7 +228,7 @@ function patchLocal(presetId: string, patch: SubagentPresetPatch): SubagentPrese
   return next;
 }
 
-function removeLocal(presetId: string): boolean {
+export function removeLocalPreset(presetId: string): boolean {
   const before = presetRows.value.length;
   presetRows.value = presetRows.value.filter((row) => row.presetId !== presetId);
   return presetRows.value.length < before;

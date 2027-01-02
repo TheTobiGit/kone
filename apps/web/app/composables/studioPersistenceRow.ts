@@ -145,6 +145,15 @@ export function serializeRow(
   };
 }
 
+/** The server-owned arrangement part of a row: pane identity, order, kind,
+ * canonical anchor, and width. Focus and zen deliberately stay out because
+ * those are per-install feel state. */
+export function studioArrangementSignature(row: StudioRow): string {
+  return row.panes
+    .map((pane) => `${pane.id}:${pane.kind}:${anchorId(pane.anchor)}:${pane.width}`)
+    .join("|");
+}
+
 /** A cheap string that changes whenever the *persisted* shape does (order,
  *  kind, backend id, width, focus) — never on a streamed token. Feed the save
  *  debounce off this, not a deep watch of the entries. */

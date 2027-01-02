@@ -179,8 +179,12 @@ export function useComposerAttachments(deps: {
     let missing = 0;
     for (const att of list) {
       try {
-        const res = await fetch(`attachment://${att.id}`);
-        if (!res.ok) throw new Error(String(res.status));
+        let res = await fetch(`attachment://${att.id}`).catch(() => null);
+        if (!res?.ok) {
+          const remoteUrl = await window.koneDesktop?.agent.getAttachmentUrl?.(att.id).catch(() => null);
+          res = remoteUrl ? await fetch(remoteUrl).catch(() => null) : null;
+        }
+        if (!res?.ok) throw new Error(String(res?.status ?? "unreadable"));
         files.push(new File([await res.blob()], att.name, { type: att.mimeType }));
       } catch {
         missing++;

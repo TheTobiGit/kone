@@ -1,24 +1,30 @@
-// oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/no-conditional-empty-object-spread, anti-slop/no-known-value-widening, anti-slop/require-safety-comment-for-type-assertion
+// oxlint-disable anti-slop/no-unknown-parameters, anti-slop/no-runtime-typeof, anti-slop/no-conditional-empty-object-spread, anti-slop/require-safety-comment-for-type-assertion
 // The wire boundary is intentionally structural: T3's contracts are versioned
 // independently, and this daemon validates the fields it consumes as it reads them.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
 import WebSocket, { WebSocketServer } from "ws";
 import { Database } from "bun:sqlite";
+import { t3ProviderSurface } from "@kone/t3-client/providerSurface";
+import { t3ProjectionBlocks } from "@kone/t3-client/threadSurface";
+import { createRequire } from "node:module";
+import { T3KoneBackend } from "@kone/t3-client/koneBackend";
+
 
 type Wire = any;
 
-type ProviderKind = "codex" | "claudeAgent" | "opencode" | "cursor" | "droid" | "cline" | "antigravity";
-
-type SessionRecord = {
-  threadId: string;
-  provider: ProviderKind;
-  cwd: string;
-  model?: string;
-  mode?: string;
-  effort?: string;
-  workspace?: { mode?: string; branch?: string; base?: string };
-};
+// agent-core is a workspace dependency, but compiling its whole source tree through this
+// package's narrower Bun types exposes unrelated fetch-type drift. Keep the export writer
+// runtime-linked here while the daemon's public wire remains structural.
+const writeThreadExport = createRequire(import.meta.url)("./threadExport.ts").exportThread as (
+  store: never,
+  threadId: string,
+  format: string,
+  filePath: string,
+) => Wire;
 
 type BridgeOptions = {
   t3HttpUrl: string;
@@ -28,28 +34,7 @@ type BridgeOptions = {
   projectAliases?: Record<string, string>;
 };
 
-const PROVIDERS = new Set<ProviderKind>([
-  "codex",
-  "claudeAgent",
-  "opencode",
-  "cursor",
-  "droid",
-  "cline",
-  "antigravity",
-]);
-const ACTIVE_RUN_STATUSES = new Set(["preparing", "queued", "starting", "running", "waiting"]);
-const LIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
-
-const isoMs = (value: unknown, fallback = Date.now()): number => {
-  if (typeof value !== "string") return fallback;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : fallback;
-};
 const text = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback);
-const nonEmpty = (value: unknown, fallback: string): string => {
-  const candidate = text(value).trim();
-  return candidate.length > 0 ? candidate : fallback;
-};
 const asArray = (value: unknown): Wire[] => (Array.isArray(value) ? value : []);
 const asObject = (value: unknown): Wire => (typeof value === "object" && value !== null ? value : {});
 
@@ -229,523 +214,36 @@ class T3RpcClient {
   }
 }
 
-class KoneT3Backend {
-  private configCache: { at: number; value: Wire } | undefined;
-  private shellStarted = false;
-  private shellReady!: Promise<void>;
-  private resolveShellReady!: () => void;
-  private readonly projects = new Map<string, Wire>();
-  private readonly projectsByRoot = new Map<string, Wire>();
-  private readonly shellThreads = new Map<string, Wire>();
-  private readonly sessions = new Map<string, SessionRecord>();
-  private readonly subscribedThreads = new Set<string>();
-  private readonly runStates = new Map<string, Map<string, string>>();
-  private readonly startedRuns = new Set<string>();
-  private readonly settledRuns = new Set<string>();
-  private readonly emittedApprovals = new Set<string>();
-  private readonly emittedUserInputs = new Set<string>();
+class KoneT3Backend extends T3KoneBackend {
+  private async inventoryScanNormalized(input: string | string[] | null): Promise<Wire> {
+    // Legacy clients pass the project path bare; canonical wants the input object.
+    const paths =
+      typeof input === "string" && input !== ""
+        ? [input]
+        : Array.isArray(input)
+          ? input.filter((p): p is string => typeof p === "string")
+          : [];
+    return await this.inventoryScan({ projectPaths: paths });
+  }
+
   private readonly cancellingWorkspaces = new Set<string>();
 
   constructor(
-    private readonly rpc: T3RpcClient,
-    private readonly options: BridgeOptions,
-    private readonly emit: (event: Wire) => void,
+    rpc: T3RpcClient,
+    options: BridgeOptions,
+    emit: (event: Wire) => void,
   ) {
-    this.shellReady = new Promise((resolve) => {
-      this.resolveShellReady = resolve;
-    });
-  }
-
-  private canonicalProvider(instanceId: unknown): ProviderKind | undefined {
-    const id = text(instanceId);
-    if (PROVIDERS.has(id as ProviderKind)) return id as ProviderKind;
-    if (this.options.replayAsCodex && id === "devReplay") return "codex";
-    return undefined;
-  }
-
-  private instanceForProvider(provider: ProviderKind): string {
-    if (this.options.replayAsCodex && provider === "codex") return "devReplay";
-    return provider;
-  }
-
-  private async config(force = false): Promise<Wire> {
-    if (!force && this.configCache && Date.now() - this.configCache.at < 5_000) {
-      return this.configCache.value;
-    }
-    const value = await this.rpc.call("server.getConfig", {});
-    this.configCache = { at: Date.now(), value };
-    return value;
-  }
-
-  private providerSurface(config: Wire): { statuses: Wire[]; models: Record<string, Wire[]> } {
-    const statuses: Wire[] = [];
-    const models: Record<string, Wire[]> = {};
-    for (const provider of asArray(config.providers)) {
-      if (this.options.replayAsCodex && provider.instanceId === "codex") continue;
-      let canonical = this.canonicalProvider(provider.instanceId);
-      let source = provider;
-      if (!canonical) continue;
-      if (this.options.replayAsCodex && canonical === "codex") {
-        const replay = asArray(config.providers).find((entry) => entry.instanceId === "devReplay");
-        if (replay) source = replay;
-      }
-      const enabled = source.enabled !== false;
-      const installed = source.installed === true;
-      const statusName = text(source.status);
-      const authName = text(asObject(source.auth).status, "unknown");
-      const readiness = !enabled
-        ? "disabled"
-        : statusName === "ready"
-          ? "ready"
-          : authName === "unauthenticated"
-            ? "needs-login"
-            : !installed
-              ? "not-installed"
-              : "error";
-      statuses.push({
-        provider: canonical,
-        label: canonical === "codex" && this.options.replayAsCodex ? "Codex" : text(source.displayName, canonical),
-        available: statusName === "ready",
-        authStatus: authName === "authenticated" ? "authenticated" : authName === "unauthenticated" ? "unauthenticated" : "unknown",
-        readiness,
-        enabled,
-        ...(text(source.version) ? { version: text(source.version) } : {}),
-        ...(text(source.message) ? { message: text(source.message) } : {}),
-        supportsThreadCompaction: true,
-      });
-      models[canonical] = asArray(source.models).map((model) => this.convertModel(model));
-    }
-    return { statuses, models };
-  }
-
-  private reasoningDescriptor(descriptors: Wire[]): Wire | undefined {
-    return descriptors.find(
-      (descriptor) =>
-        text(descriptor.type) === "select" &&
-        (text(descriptor.role) === "reasoning" || text(descriptor.id) === "effort" || text(descriptor.id) === "reasoningEffort"),
-    );
-  }
-
-  private modelDescriptor(instanceId: string, slug: string): Wire | undefined {
-    const provider = asArray(this.configCache?.value?.providers).find((entry) => text(entry.instanceId) === instanceId);
-    return asArray(provider?.models).find((model) => text(model.slug) === slug);
-  }
-
-  private isFastServiceTier(thread: Wire, value: string): boolean {
-    const id = value.toLowerCase();
-    if (id === "fast" || id === "priority") return true;
-    const descriptor = this.modelDescriptor(text(thread.providerInstanceId), text(thread.modelSelection?.model));
-    const serviceDescriptor = asArray(asObject(descriptor?.capabilities).optionDescriptors).find(
-      (entry) => text(entry.type) === "select" && text(entry.id) === "serviceTier",
-    );
-    const option = asArray(asObject(serviceDescriptor).options).find((entry) => text(entry.id) === value);
-    return text(option?.label).toLowerCase() === "fast";
-  }
-
-  private tokenCount(...values: unknown[]): number | undefined {
-    for (const value of values) {
-      const match = text(value).match(/(\d+(?:\.\d+)?)\s*([km])\b/i);
-      if (!match) continue;
-      const amount = Number(match[1]);
-      if (!Number.isFinite(amount)) continue;
-      return Math.round(amount * (match[2]?.toLowerCase() === "m" ? 1_000_000 : 1_000));
-    }
-    return undefined;
-  }
-
-  private convertModel(model: Wire): Wire {
-    const descriptors = asArray(asObject(model.capabilities).optionDescriptors);
-    const effort = this.reasoningDescriptor(descriptors);
-    const effortOptions = asArray(asObject(effort).options).filter((option) => text(option.id) !== "default");
-    const efforts = effortOptions.map((option) => text(option.id)).filter(Boolean);
-    const defaultEffort =
-      text(effortOptions.find((option) => option.isDefault === true)?.id) ||
-      (text(asObject(effort).currentValue) !== "default" ? text(asObject(effort).currentValue) : "");
-    const serviceTier = descriptors.find(
-      (descriptor) => text(descriptor.type) === "select" && text(descriptor.id) === "serviceTier",
-    );
-    const serviceOptions = asArray(asObject(serviceTier).options).filter((option) => text(option.id) !== "default");
-    const serviceTiers = serviceOptions
-      .map((option) => ({
-        id: text(option.id),
-        label: text(option.label, text(option.id)),
-        ...(text(option.description) ? { description: text(option.description) } : {}),
-      }))
-      .filter((option) => option.id.length > 0);
-    const defaultServiceTier =
-      text(serviceOptions.find((option) => option.isDefault === true)?.id) ||
-      (serviceOptions.some((option) => text(option.id) === text(asObject(serviceTier).currentValue))
-        ? text(asObject(serviceTier).currentValue)
-        : "");
-    const contextWindow = descriptors.find(
-      (descriptor) => text(descriptor.type) === "select" && text(descriptor.id) === "contextWindow",
-    );
-    const contextWindows = asArray(asObject(contextWindow).options)
-      .map((option) => {
-        const tokens = this.tokenCount(option.id, option.label, option.description);
-        if (!tokens || !text(option.id)) return undefined;
-        return {
-          id: text(option.id),
-          label: text(option.label, text(option.id)),
-          tokens,
-          ...(option.isDefault === true ? { isDefault: true } : {}),
-        };
-      })
-      .filter((option) => option !== undefined);
-    return {
-      id: text(model.slug),
-      label: text(model.name, text(model.slug)),
-      ...(model.isCustom === true ? { custom: true } : {}),
-      ...(efforts.length > 0 ? { reasoningEfforts: efforts } : {}),
-      ...(defaultEffort ? { defaultReasoningEffort: defaultEffort } : {}),
-      ...(serviceTiers.length > 0 ? { serviceTiers } : {}),
-      ...(defaultServiceTier ? { defaultServiceTier } : {}),
-      ...(contextWindows.length > 1 ? { contextWindows } : {}),
-    };
-  }
-
-  private async ensureShell(): Promise<void> {
-    if (!this.shellStarted) {
-      this.shellStarted = true;
-      await this.rpc.subscribe(
-        "orchestration.subscribeShell",
-        { eventLogId: "unknown", requestCompletionMarker: true },
-        (values) => {
-          for (const value of values) this.handleShellValue(value);
+    super(rpc, {
+      ...options,
+      httpBaseUrl: options.t3HttpUrl,
+      authorizedFetch: async (path) => await fetch(new URL(path, options.t3HttpUrl), {
+        headers: {
+          authorization: `Bearer ${options.t3Token}`,
+          "x-t3-orchestration-protocol": "2",
         },
-      );
-    }
-    await this.shellReady;
-  }
-
-  private handleShellValue(value: Wire): void {
-    if (value?.kind !== "snapshot" && value?.kind !== "event") return;
-    if (value.kind === "snapshot") {
-      const snapshot = asObject(value.snapshot);
-      for (const project of asArray(snapshot.projects)) this.upsertProject(project);
-      for (const thread of asArray(snapshot.threads)) this.upsertThread(thread);
-      for (const thread of asArray(snapshot.archivedThreads)) this.upsertThread(thread);
-      this.resolveShellReady();
-      return;
-    }
-    const event = asObject(value.event);
-    const payload = asObject(event.payload);
-    if (text(event.type).includes("project")) this.upsertProject(payload);
-    if (text(event.type).includes("thread")) this.upsertThread(payload);
-  }
-
-  private upsertProject(project: Wire): void {
-    const id = text(project.id);
-    if (!id) return;
-    const existing = this.projects.get(id) ?? {};
-    const merged = { ...existing, ...project };
-    this.projects.set(id, merged);
-    const root = text(merged.workspaceRoot);
-    if (root) this.projectsByRoot.set(root, merged);
-  }
-
-  private upsertThread(thread: Wire): void {
-    const id = text(thread.id);
-    if (!id) return;
-    this.shellThreads.set(id, { ...this.shellThreads.get(id), ...thread });
-  }
-
-  private t3ProjectPath(projectPath: string): string {
-    return this.options.projectAliases?.[projectPath] ?? projectPath;
-  }
-
-  private koneProjectPath(projectPath: string): string {
-    for (const [konePath, t3Path] of Object.entries(this.options.projectAliases ?? {})) {
-      if (t3Path === projectPath) return konePath;
-    }
-    return projectPath;
-  }
-
-  private async ensureProject(inputProjectPath: string): Promise<Wire> {
-    await this.ensureShell();
-    const projectPath = this.t3ProjectPath(inputProjectPath);
-    const existing = this.projectsByRoot.get(projectPath);
-    if (existing) return existing;
-    const project = await this.rpc.call("projects.mutate", {
-      type: "project.create",
-      commandId: randomUUID(),
-      projectId: randomUUID(),
-      title: projectPath.split("/").filter(Boolean).pop() ?? projectPath,
-      workspaceRoot: projectPath,
-      createWorkspaceRootIfMissing: true,
+      }),
     });
-    this.upsertProject(project);
-    return project;
-  }
-
-  private async projection(threadId: string): Promise<Wire> {
-    return await this.rpc.call("orchestration.getThreadProjection", { threadId });
-  }
-
-  private async maybeProjection(threadId: string): Promise<Wire | null> {
-    try {
-      return await this.projection(threadId);
-    } catch {
-      return null;
-    }
-  }
-
-  private async subscribeThread(threadId: string, afterSequence?: number): Promise<void> {
-    if (this.subscribedThreads.has(threadId)) return;
-    this.subscribedThreads.add(threadId);
-    await this.rpc.subscribe(
-      "orchestration.subscribeThread",
-      { threadId, eventLogId: "unknown", requestCompletionMarker: true, ...(afterSequence !== undefined ? { afterSequence } : {}) },
-      (values) => {
-        for (const value of values) this.handleThreadValue(threadId, value);
-      },
-    );
-  }
-
-  private baseEvent(threadId: string, provider?: ProviderKind): Wire {
-    const session = this.sessions.get(threadId);
-    return {
-      threadId,
-      provider: provider ?? session?.provider ?? "codex",
-      at: Date.now(),
-      source: "kone.store",
-    };
-  }
-
-  private modelSelection(session: SessionRecord, input?: Wire): Wire {
-    const instanceId = this.instanceForProvider((input?.provider as ProviderKind | undefined) ?? session.provider);
-    const model = text(input?.model) || session.model || this.defaultModel(instanceId);
-    const options: Array<{ id: string; value: string | boolean }> = [];
-    const effort = text(input?.effort) || session.effort;
-    const serviceTier = text(input?.serviceTier);
-    const contextWindow = text(input?.contextWindow);
-    const descriptor = this.modelDescriptor(instanceId, model);
-    const reasoning = this.reasoningDescriptor(asArray(asObject(descriptor?.capabilities).optionDescriptors));
-    if (effort) options.push({ id: text(reasoning?.id, "effort"), value: effort });
-    const serviceDescriptor = asArray(asObject(descriptor?.capabilities).optionDescriptors).find(
-      (entry) => text(entry.type) === "select" && text(entry.id) === "serviceTier",
-    );
-    const standardServiceTier = asArray(asObject(serviceDescriptor).options).some((option) => text(option.id) === "default");
-    if (serviceTier) options.push({ id: "serviceTier", value: serviceTier });
-    else if (standardServiceTier) options.push({ id: "serviceTier", value: "default" });
-    if (contextWindow) options.push({ id: "contextWindow", value: contextWindow });
-    return { instanceId, model, ...(options.length > 0 ? { options } : {}) };
-  }
-
-  private defaultModel(instanceId: string): string {
-    const provider = asArray(this.configCache?.value?.providers).find((entry) => entry.instanceId === instanceId);
-    const models = asArray(provider?.models);
-    const preferred = models.find((model) => model.isDefault === true) ?? models[0];
-    return text(preferred?.slug, "showcase");
-  }
-
-  private runtimeMode(mode: unknown): string {
-    if (mode === "ask") return "approval-required";
-    if (mode === "accept-edits") return "auto-accept-edits";
-    return "full-access";
-  }
-
-  private interactionMode(runtimeMode: unknown): string | undefined {
-    if (runtimeMode === "approval-required") return "ask";
-    if (runtimeMode === "auto-accept-edits") return "accept-edits";
-    if (runtimeMode === "full-access") return "full-access";
-    return undefined;
-  }
-
-  private workspaceStrategy(session: SessionRecord): Wire {
-    if (session.workspace?.mode !== "worktree") return { type: "root" };
-    return {
-      type: "worktree",
-      ...(text(session.workspace.branch) ? { branch: text(session.workspace.branch) } : {}),
-      baseRef: text(session.workspace.base) || "HEAD",
-    };
-  }
-
-  private async startSession(input: Wire): Promise<Wire> {
-    await this.config();
-    const threadId = nonEmpty(input.threadId, randomUUID());
-    const session: SessionRecord = {
-      threadId,
-      provider: input.provider as ProviderKind,
-      cwd: text(input.cwd),
-      ...(text(input.model) ? { model: text(input.model) } : {}),
-      ...(text(input.mode) ? { mode: text(input.mode) } : {}),
-      ...(text(input.effort) ? { effort: text(input.effort) } : {}),
-      ...(input.workspace ? { workspace: input.workspace } : {}),
-    };
-    this.sessions.set(threadId, session);
-    await this.ensureProject(session.cwd);
-    const existing = await this.maybeProjection(threadId);
-    if (existing) await this.subscribeThread(threadId);
-    const active = asArray(existing?.runs).find((run) => ACTIVE_RUN_STATUSES.has(text(run.status)));
-    const status = active ? (text(active.status) === "queued" ? "waiting" : "running") : "ready";
-    this.emit({ ...this.baseEvent(threadId, session.provider), type: "session.started" });
-    this.emit({ ...this.baseEvent(threadId, session.provider), type: "session.state.changed", state: status });
-    return {
-      threadId,
-      provider: session.provider,
-      cwd: session.cwd,
-      status,
-      ...(session.model ? { model: session.model } : {}),
-      mode: session.mode ?? "full-access",
-      ...(active ? { activeTurnId: text(active.id) } : {}),
-    };
-  }
-
-  private inlineReferences(input: string, attachments: Wire[]): string {
-    const references = attachments
-      .filter((attachment) => attachment.type === "reference" && text(attachment.reference?.text))
-      .map((attachment) => `\n\nQuoted context from ${text(attachment.name, "the conversation")}:\n${text(attachment.reference?.text)}`);
-    return `${input}${references.join("")}`;
-  }
-
-  private wireAttachments(attachments: unknown): Wire[] {
-    return asArray(attachments)
-      .filter((attachment) => attachment.type === "image" || attachment.type === "file")
-      .map((attachment) => ({
-        type: attachment.type,
-        id: nonEmpty(attachment.id, randomUUID()),
-        name: nonEmpty(attachment.name, "attachment"),
-        mimeType: nonEmpty(attachment.mimeType, "application/octet-stream"),
-        sizeBytes: Math.max(1, Number(attachment.sizeBytes) || 1),
-      }));
-  }
-
-  private rememberSession(threadId: string, input: Wire, existing?: Wire): SessionRecord {
-    let session = this.sessions.get(threadId);
-    if (!session) {
-      const shell = this.shellThreads.get(threadId);
-      const instance = text(existing?.thread?.providerInstanceId ?? shell?.providerInstanceId, "codex");
-      const provider = this.canonicalProvider(instance) ?? "codex";
-      const project = existing ? this.projects.get(text(existing.thread.projectId)) : undefined;
-      session = {
-        threadId,
-        provider,
-        cwd: text(project?.workspaceRoot, "/"),
-        ...(text(input.model) ? { model: text(input.model) } : {}),
-      };
-      this.sessions.set(threadId, session);
-    }
-    if (input.provider && input.provider !== session.provider) {
-      session = { ...session, provider: input.provider as ProviderKind };
-      this.sessions.set(threadId, session);
-    }
-    if (text(input.model)) session.model = text(input.model);
-    if (text(input.mode)) session.mode = text(input.mode);
-    if (text(input.effort)) session.effort = text(input.effort);
-    return session;
-  }
-
-  private async setThreadSelection(threadId: string, input: Wire): Promise<void> {
-    await this.config();
-    const projection = await this.maybeProjection(threadId);
-    if (!projection) return;
-    const session = this.rememberSession(threadId, input, projection);
-    if (text(input.mode)) {
-      const runtimeMode = this.runtimeMode(input.mode);
-      if (text(projection.thread?.runtimeMode) !== runtimeMode) {
-        await this.rpc.call("orchestration.dispatchCommand", {
-          type: "thread.runtime-mode.set",
-          commandId: randomUUID(),
-          threadId,
-          runtimeMode,
-        });
-      }
-    }
-    if (text(input.model) || text(input.effort) || text(input.serviceTier) || text(input.contextWindow)) {
-      await this.rpc.call("orchestration.dispatchCommand", {
-        type: "thread.model-selection.set",
-        commandId: randomUUID(),
-        threadId,
-        modelSelection: this.modelSelection(session, input),
-      });
-    }
-  }
-
-  private async sendTurn(input: Wire): Promise<Wire> {
-    await this.config();
-    const threadId = nonEmpty(input.threadId, "");
-    if (!threadId) throw new Error("sendTurn requires threadId");
-    const existingBefore = await this.maybeProjection(threadId);
-    const session = this.rememberSession(threadId, input, existingBefore);
-
-    const messageId = nonEmpty(input.userBlockId, randomUUID());
-    const attachments = this.wireAttachments(input.attachments);
-    const prompt = this.inlineReferences(text(input.input), asArray(input.attachments));
-    const selection = this.modelSelection(session, input);
-    if (existingBefore) await this.subscribeThread(threadId);
-
-    let projection: Wire;
-    let launchSequence: number | undefined;
-    if (!existingBefore) {
-      const project = await this.ensureProject(session.cwd);
-      const title = prompt.trim().split(/\s+/).slice(0, 8).join(" ").slice(0, 80) || "New thread";
-      const launchResult = asObject(
-        await this.rpc.call("orchestration.launchThread", {
-          commandId: randomUUID(),
-          threadId,
-          projectId: project.id,
-          title,
-          generateTitle: true,
-          modelSelection: selection,
-          runtimeMode: this.runtimeMode(input.mode ?? session.mode),
-          interactionMode: "default",
-          workspaceStrategy: this.workspaceStrategy(session),
-          initialMessage: {
-            messageId,
-            text: prompt,
-            attachments,
-          },
-        }),
-      );
-      projection = launchResult.projection;
-      this.upsertThread(asObject(projection?.thread));
-      launchSequence = typeof launchResult.sequence === "number" ? launchResult.sequence : undefined;
-      await this.subscribeThread(threadId, launchSequence);
-      const launchedRun = asArray(projection?.runs).at(-1);
-      if (launchedRun && text(launchedRun.status) !== "queued") {
-        const runId = text(launchedRun.id);
-        if (runId && !this.startedRuns.has(runId)) {
-          this.startedRuns.add(runId);
-          const base = this.baseEvent(threadId, session.provider);
-          this.emit({ ...base, type: "session.state.changed", state: "running" });
-          this.emit({ ...base, type: "turn.started", turnId: runId });
-        }
-      }
-    } else {
-      const desiredRuntimeMode = this.runtimeMode(input.mode ?? session.mode);
-      if (text(this.threadMeta(threadId).runtimeMode) !== desiredRuntimeMode) {
-        await this.rpc.call("orchestration.dispatchCommand", {
-          type: "thread.runtime-mode.set",
-          commandId: randomUUID(),
-          threadId,
-          runtimeMode: desiredRuntimeMode,
-        });
-      }
-      await this.rpc.call("orchestration.dispatchCommand", {
-        type: "message.dispatch",
-        commandId: randomUUID(),
-        createdBy: "user",
-        creationSource: "web",
-        threadId,
-        messageId,
-        text: prompt,
-        attachments,
-        ...(input.dispatchMode ? { deliveryIntent: input.dispatchMode === "steer" ? "steer" : "auto" } : { deliveryIntent: "auto" }),
-        modelSelection: selection,
-        dispatchMode: { type: "start_immediately" },
-      });
-      projection = await this.projection(threadId);
-    }
-
-    const run = asArray(projection?.runs).find((candidate) => text(candidate.userMessageId) === messageId)
-      ?? asArray(projection?.runs).at(-1);
-    const queued = text(run?.status) === "queued";
-    return {
-      threadId,
-      turnId: text(run?.id, messageId),
-      ...(queued ? { queued: true } : {}),
-    };
+    this.onEvent(emit);
   }
 
   private cancelWorkspaceWhenActive(threadId: string): void {
@@ -765,357 +263,73 @@ class KoneT3Backend {
     })().finally(() => this.cancellingWorkspaces.delete(threadId));
   }
 
-  private activeRun(projection: Wire): Wire | undefined {
-    return asArray(projection?.runs).find((run) => LIVE_RUN_STATUSES.has(text(run.status)));
+  private attachmentCacheDir(): string {
+    return path.join(homedir(), ".cache", "kone", "t3-attachments");
   }
 
-  private async interrupt(threadId: string): Promise<void> {
-    const projection = await this.projection(threadId);
-    const run = this.activeRun(projection) ?? asArray(projection?.runs).find((candidate) => text(candidate.status) === "queued");
-    if (!run) return;
-    await this.rpc.call("orchestration.dispatchCommand", {
-      type: "run.interrupt",
-      commandId: randomUUID(),
-      threadId,
-      runId: run.id,
-      reason: "Stopped in kone",
-    });
+  private attachmentCachePrefix(attachmentId: string): string {
+    return attachmentId.replace(/[^a-zA-Z0-9._-]/g, "_") + ".";
   }
 
-  private async respond(threadId: string, requestId: string, decision: string): Promise<void> {
-    const mapped = decision === "allow-once"
-      ? "accept"
-      : decision === "allow-always"
-        ? "acceptForSession"
-        : decision === "reject-and-stop"
-          ? "cancel"
-          : "decline";
-    await this.rpc.call("orchestration.dispatchCommand", {
-      type: "runtime-request.respond",
-      commandId: randomUUID(),
-      threadId,
-      requestId,
-      decision: mapped,
-      createdBy: "user",
-      creationSource: "web",
-    });
+  private attachmentExtension(mimeType: string): string {
+    if (mimeType === "image/png") return "png";
+    if (mimeType === "image/jpeg") return "jpg";
+    if (mimeType === "image/gif") return "gif";
+    if (mimeType === "image/webp") return "webp";
+    if (mimeType === "image/svg+xml") return "svg";
+    if (mimeType === "application/pdf") return "pdf";
+    if (mimeType.startsWith("text/html")) return "html";
+    if (mimeType.startsWith("text/")) return "txt";
+    return "bin";
   }
 
-  private async respondUserInput(threadId: string, requestId: string, answers: Wire, attachments?: Wire): Promise<Wire> {
-    await this.rpc.call("orchestration.dispatchCommand", {
-      type: "runtime-request.respond",
-      commandId: randomUUID(),
-      threadId,
-      requestId,
-      answers,
-      attachmentsByQuestionId: attachments,
-      createdBy: "user",
-      creationSource: "web",
-    });
-    return { ok: true };
-  }
-
-  private async compactThread(threadId: string): Promise<Wire> {
-    const session = this.sessions.get(threadId);
-    await this.subscribeThread(threadId);
-    await this.rpc.call("orchestration.dispatchCommand", {
-      type: "message.dispatch",
-      commandId: randomUUID(),
-      createdBy: "user",
-      creationSource: "web",
-      threadId,
-      messageId: randomUUID(),
-      text: "/compact",
-      attachments: [],
-      deliveryIntent: "auto",
-      dispatchMode: { type: "start_immediately" },
-    });
-    return { threadId, provider: session?.provider ?? "codex", native: false };
-  }
-
-  private async uploadAttachment(input: Wire): Promise<Wire> {
-    const bytes = Buffer.from(text(input.data), "base64");
-    const mimeType = nonEmpty(input.mimeType, "application/octet-stream");
-    const type = mimeType.startsWith("image/") ? "image" : "file";
-    const mint = await this.rpc.call("attachments.createUploadUrl", {
-      type,
-      name: nonEmpty(input.name, type === "image" ? "image" : "file"),
-      mimeType,
-      sizeBytes: bytes.byteLength,
-    });
-    const url = new URL(text(mint.relativeUrl), this.options.t3HttpUrl).toString();
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": mimeType },
-      body: bytes,
-    });
-    if (!response.ok) throw new Error(`Attachment upload rejected (${response.status})`);
-    return {
-      type,
-      id: text(mint.attachmentId),
-      name: nonEmpty(input.name, "attachment"),
-      mimeType,
-      sizeBytes: bytes.byteLength,
-    };
-  }
-
-  private async dispatchSimple(type: string, payload: Wire): Promise<Wire> {
-    return await this.rpc.call("orchestration.dispatchCommand", {
-      type,
-      commandId: randomUUID(),
-      ...payload,
-    });
-  }
-
-  private async visitThread(threadId: string, at: number): Promise<void> {
-    const deadline = Date.now() + 2_000;
-    for (;;) {
-      try {
-        await this.dispatchSimple("thread.visit", {
-          threadId,
-          visitedAt: new Date(at || Date.now()).toISOString(),
-          opened: true,
-        });
-        return;
-      } catch (error) {
-        const missing = error instanceof Error && error.message.includes("No orchestration projection exists for thread");
-        if (!missing) throw error;
-        // kone's local history store treats a visit to a not-yet-created thread
-        // as a no-op. T3 launches are eventually visible, so give a brand-new
-        // thread a brief bounded chance to appear before applying that rule.
-        if (Date.now() >= deadline) return;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
+  private async cachedAttachmentPath(attachmentId: string): Promise<string | null> {
+    const prefix = this.attachmentCachePrefix(attachmentId);
+    try {
+      const names = await readdir(this.attachmentCacheDir());
+      const name = names.find((candidate) => candidate.startsWith(prefix));
+      return name ? path.join(this.attachmentCacheDir(), name) : null;
+    } catch {
+      return null;
     }
   }
 
-  private threadMeta(threadId: string): Wire {
-    return this.shellThreads.get(threadId) ?? {};
+  private async attachmentPath(attachmentId: string): Promise<string | null> {
+    const existing = await this.cachedAttachmentPath(attachmentId);
+    if (existing) return existing;
+    const url = await this.attachmentUrl(attachmentId);
+    if (!url) return null;
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const mimeType = response.headers.get("content-type")?.split(";")[0]?.trim() || "application/octet-stream";
+    const dir = this.attachmentCacheDir();
+    await mkdir(dir, { recursive: true });
+    const filePath = path.join(dir, this.attachmentCachePrefix(attachmentId) + this.attachmentExtension(mimeType));
+    await writeFile(filePath, bytes);
+    return filePath;
   }
 
-  private providerForThread(thread: Wire): ProviderKind {
-    const instance = text(thread.providerInstanceId ?? thread.modelSelection?.instanceId, "codex");
-    return this.canonicalProvider(instance) ?? "codex";
-  }
-
-  private projectPathFor(projectId: unknown): string {
-    return text(this.projects.get(text(projectId))?.workspaceRoot, "");
-  }
-
-  private selectionFromT3(thread: Wire): Wire | undefined {
-    const selection: Wire = {};
-    const mode = this.interactionMode(thread.runtimeMode);
-    if (mode) selection.mode = mode;
-    for (const option of asArray(thread.modelSelection?.options)) {
-      if (typeof option.value !== "string") continue;
-      if ((option.id === "effort" || option.id === "reasoningEffort") && option.value !== "default") selection.effort = option.value;
-      if (option.id === "serviceTier" && this.isFastServiceTier(thread, option.value)) selection.serviceTier = option.value;
-      if (option.id === "contextWindow") selection.contextWindow = option.value;
+  private async showAttachment(attachmentId: string): Promise<boolean> {
+    const filePath = await this.attachmentPath(attachmentId);
+    if (!filePath) return false;
+    const command = process.platform === "darwin"
+      ? ["open", "-R", filePath]
+      : process.platform === "win32"
+        ? ["explorer", "/select,", filePath]
+        : ["xdg-open", path.dirname(filePath)];
+    try {
+      const child = spawn(command[0]!, command.slice(1), { stdio: "ignore" });
+      child.unref();
+      return true;
+    } catch {
+      return false;
     }
-    return Object.keys(selection).length > 0 ? selection : undefined;
-  }
-
-  private metaFromT3(thread: Wire): Wire {
-    const projectPath = this.projectPathFor(thread.projectId);
-    const pinnedAt = thread.pinnedAt ? isoMs(thread.pinnedAt) : null;
-    const archivedAt = thread.archivedAt ? isoMs(thread.archivedAt) : null;
-    const settledAt = thread.settledAt ? isoMs(thread.settledAt) : null;
-    const lastVisitedAt = thread.lastVisitedAt ? isoMs(thread.lastVisitedAt) : null;
-    const latest = asObject(thread.latestVisibleMessage);
-    const selection = this.selectionFromT3(thread);
-    return {
-      threadId: text(thread.id),
-      projectPath: this.koneProjectPath(projectPath),
-      provider: this.providerForThread(thread),
-      ...(text(thread.modelSelection?.model) ? { model: text(thread.modelSelection.model) } : {}),
-      ...(selection ? { selection } : {}),
-      createdAt: isoMs(thread.createdAt),
-      updatedAt: isoMs(thread.updatedAt),
-      ...(thread.branch !== undefined ? { branch: thread.branch ?? null } : {}),
-      envMode: thread.worktreePath ? "worktree" : "local",
-      ...(thread.worktreePath !== undefined ? { worktreePath: thread.worktreePath ?? null } : {}),
-      isPinned: pinnedAt !== null,
-      pinnedAt,
-      archivedAt,
-      lastActivityAt: isoMs(latest.createdAt ?? thread.updatedAt),
-      ...(lastVisitedAt !== null ? { lastVisitedAt } : {}),
-      doneAt: settledAt,
-      ...(text(thread.title) ? { title: text(thread.title) } : {}),
-      ...(text(latest.text) ? { snippet: text(latest.text).slice(0, 240) } : {}),
-    };
-  }
-
-  private async historyList(projectPath: string, options?: Wire): Promise<Wire[]> {
-    await this.ensureShell();
-    const archived = options?.archived === true;
-    const rows: Wire[] = [];
-    for (const thread of this.shellThreads.values()) {
-      if (this.projectPathFor(thread.projectId) !== this.t3ProjectPath(projectPath)) continue;
-      const isArchived = Boolean(thread.archivedAt);
-      if (isArchived !== archived) continue;
-      rows.push(this.metaFromT3(thread));
-    }
-    rows.sort((a, b) => (b.lastActivityAt ?? b.updatedAt) - (a.lastActivityAt ?? a.updatedAt));
-    return rows;
-  }
-
-  private itemStatus(status: unknown): string {
-    const value = text(status);
-    if (value === "completed") return "completed";
-    if (value === "failed" || value === "cancelled" || value === "interrupted") return "failed";
-    return "in-progress";
-  }
-
-  private internalPreparationItem(item: Wire): boolean {
-    if (item.type !== "command_execution") return false;
-    const label = `${text(item.title)} ${text(item.input)}`;
-    return label.includes("Preparing workspace") || label.includes("Workspace ready");
-  }
-
-  private runtimeItem(item: Wire): Wire | null {
-    const status = this.itemStatus(item.status);
-    const base = { itemId: text(item.id), status };
-    switch (text(item.type)) {
-      case "assistant_message":
-        return { ...base, kind: "assistant_text", text: text(item.text) };
-      case "reasoning":
-        return { ...base, kind: "reasoning_text", text: text(item.text) };
-      case "todo_list":
-        return {
-          ...base,
-          kind: "plan_text",
-          text: text(item.explanation),
-          tasks: asArray(item.steps).map((step, index) => ({
-            id: text(step.id, `${index}`),
-            content: text(step.text),
-            status: step.status === "completed" ? "completed" : step.status === "running" ? "in-progress" : "pending",
-          })),
-        };
-      case "proposed_plan":
-        return { ...base, kind: "plan_text", text: text(item.markdown) };
-      case "command_execution":
-        return {
-          ...base,
-          kind: "tool_call",
-          name: "command",
-          text: text(item.title) || text(item.input),
-          detail: text(item.output),
-        };
-      case "file_change":
-        return {
-          ...base,
-          kind: "tool_call",
-          name: "file-change",
-          text: text(item.title) || text(item.fileName),
-          detail: text(item.diffStr) || text(item.newStr),
-        };
-      case "dynamic_tool":
-      case "dynamic_tool_call":
-      case "mcp_tool_call":
-      case "collab_agent_tool_call":
-        return {
-          ...base,
-          kind: "tool_call",
-          name: text(item.toolName) || text(item.name) || "tool",
-          text: text(item.title) || text(item.input) || text(item.toolName) || text(item.name) || "Tool call",
-          detail: typeof item.output === "string" ? item.output : item.output === undefined ? text(item.result) : JSON.stringify(item.output, null, 2),
-        };
-      case "web_search":
-        return {
-          ...base,
-          kind: "tool_call",
-          name: "web-search",
-          text: asArray(item.patterns).map((pattern) => text(pattern)).filter(Boolean).join(", ") || text(item.title) || "Web search",
-          detail: asArray(item.results).map((result) => `${text(result.title)}\n${text(result.url)}\n${text(result.snippet)}`).join("\n\n"),
-        };
-      case "file_search":
-        return {
-          ...base,
-          kind: "tool_call",
-          name: "file-search",
-          text: text(item.pattern) || text(item.title) || "File search",
-          detail: asArray(item.results).map((result) => text(result.fileName)).join("\n"),
-        };
-      case "system_notice":
-        return { ...base, kind: "assistant_text", text: text(item.message) };
-      case "error":
-        return { ...base, kind: "assistant_text", text: text(asObject(item.failure).message) || text(item.message) || "The provider turn failed." };
-      default:
-        return null;
-    }
-  }
-
-  private projectionBlocks(projection: Wire): Wire[] {
-    const source = asArray(projection.visibleTurnItems).length > 0
-      ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
-      : asArray(projection.turnItems);
-    const items = [...source].sort((a, b) => (Number(a.ordinal) || 0) - (Number(b.ordinal) || 0));
-    const runs = new Map(asArray(projection.runs).map((run) => [text(run.id), run]));
-    const blocks: Wire[] = [];
-    const assistantByRun = new Map<string, Wire>();
-    for (const item of items) {
-      if (text(item.type) === "user_message") {
-        blocks.push({
-          id: text(item.messageId, text(item.id)),
-          role: "user",
-          text: text(item.text),
-          at: isoMs(item.createdAt ?? item.startedAt ?? item.updatedAt),
-          ...(asArray(item.attachments).length > 0 ? { attachments: item.attachments } : {}),
-          steered: text(item.inputIntent) === "steer",
-        });
-        continue;
-      }
-      if (this.internalPreparationItem(item)) continue;
-      const runtime = this.runtimeItem(item);
-      if (!runtime) continue;
-      const runId = text(item.runId, "unknown");
-      let block = assistantByRun.get(runId);
-      if (!block) {
-        const run = runs.get(runId);
-        const runStatus = text(run?.status);
-        block = {
-          id: runId,
-          role: "assistant",
-          turnId: runId,
-          items: [],
-          state: runStatus === "completed"
-            ? "completed"
-            : runStatus === "failed" || runStatus === "cancelled" || runStatus === "rolled_back"
-              ? "failed"
-              : runStatus === "interrupted"
-                ? "interrupted"
-                : "running",
-          at: isoMs(run?.requestedAt ?? item.startedAt ?? item.updatedAt),
-          ...(run?.completedAt ? { endedAt: isoMs(run.completedAt) } : {}),
-        };
-        assistantByRun.set(runId, block);
-        blocks.push(block);
-      }
-      if (!block.items.some((existing: Wire) => existing.itemId === runtime.itemId)) block.items.push(runtime);
-    }
-    for (const run of asArray(projection.runs)) {
-      const runId = text(run.id);
-      if (!runId || assistantByRun.has(runId) || !LIVE_RUN_STATUSES.has(text(run.status))) continue;
-      const block = {
-        id: runId,
-        role: "assistant",
-        turnId: runId,
-        items: [],
-        state: "running",
-        at: isoMs(run.requestedAt ?? run.startedAt ?? run.updatedAt),
-      };
-      const userIndex = blocks.findIndex(
-        (candidate) => candidate.role === "user" && text(candidate.id) === text(run.userMessageId),
-      );
-      if (userIndex === -1) blocks.push(block);
-      else blocks.splice(userIndex + 1, 0, block);
-    }
-    return blocks;
   }
 
   private searchEntries(projection: Wire): Wire[] {
     const entries: Wire[] = [];
-    for (const block of this.projectionBlocks(projection)) {
+    for (const block of t3ProjectionBlocks(projection)) {
       if (text(block.role) === "user") {
         if (!text(block.text)) continue;
         entries.push({
@@ -1128,23 +342,28 @@ class KoneT3Backend {
         });
         continue;
       }
-      for (const item of asArray(block.items)) {
-        const parts = [
-          text(item.text),
-          text(item.name),
-          text(item.detail),
-          ...asArray(item.tasks).map((task) => text(task.content)),
-        ].filter(Boolean);
-        if (parts.length === 0) continue;
-        entries.push({
-          entryKind: "item",
-          blockId: text(block.id),
-          turnId: text(block.turnId),
-          itemId: text(item.itemId),
-          at: block.at,
-          text: parts.join("\n"),
-        });
-      }
+      const collectItems = (items: Wire[]): void => {
+        for (const item of items) {
+          const parts = [
+            text(item.text),
+            text(item.name),
+            text(item.detail),
+            ...asArray(item.tasks).map((task) => text(task.content)),
+          ].filter(Boolean);
+          if (parts.length > 0) {
+            entries.push({
+              entryKind: "item",
+              blockId: text(block.id),
+              turnId: text(block.turnId),
+              itemId: text(item.itemId),
+              at: block.at,
+              text: parts.join("\n"),
+            });
+          }
+          collectItems(asArray(item.subagent?.items));
+        }
+      };
+      collectItems(asArray(block.items));
     }
     return entries;
   }
@@ -1199,267 +418,85 @@ class KoneT3Backend {
     }
   }
 
-  private async storedThread(threadId: string): Promise<Wire | null> {
-    const projection = await this.maybeProjection(threadId);
-    if (!projection) return null;
-    this.emitPendingRuntimeRequests(threadId, projection);
-    await this.subscribeThread(threadId);
-    await this.ensureShell();
-    const shell = this.threadMeta(threadId);
-    const mergedThread = { ...shell, ...asObject(projection.thread) };
-    const meta = this.metaFromT3(mergedThread);
-    return { ...meta, blocks: this.projectionBlocks(projection) };
-  }
-
-  private async threadPage(threadId: string, options?: Wire): Promise<Wire | null> {
-    const stored = await this.storedThread(threadId);
-    if (!stored) return null;
-    const limit = Math.max(1, Number(options?.limit) || 80);
-    const all = asArray(stored.blocks);
-    const end = options?.cursor ? Math.max(0, Number(options.cursor) || all.length) : all.length;
-    const start = Math.max(0, end - limit);
-    const { blocks: _blocks, ...meta } = stored;
-    return {
-      threadId,
-      meta,
-      blocks: all.slice(start, end),
-      nextCursor: start > 0 ? String(start) : null,
-      hasMore: start > 0,
+  private async exportCanonicalThread(threadId: string, format: string, filePath: string): Promise<Wire> {
+    const stored = await this.storedThread(threadId).catch(() => null);
+    const blocks = asArray(stored?.blocks);
+    const { blocks: _blocks, ...meta } = asObject(stored);
+    const compactions = stored ? await this.compactions(threadId).catch(() => []) : [];
+    const usage = stored
+      ? (await this.turnTraces(threadId).catch(() => [])).map((row: Wire) => ({ ...row, usageSessionId: null }))
+      : [];
+    const store = {
+      threadExists: () => stored !== null,
+      threadMeta: () => (stored ? meta : null),
+      loadThreadPage: (_threadId: string, options?: Wire) => {
+        if (!stored) return null;
+        const limit = Math.max(1, Number(options?.limit) || 50);
+        const end = options?.cursor ? Math.max(0, Number(options.cursor) || blocks.length) : blocks.length;
+        const start = Math.max(0, end - limit);
+        return {
+          threadId,
+          meta,
+          blocks: blocks.slice(start, end),
+          nextCursor: start > 0 ? String(start) : null,
+          hasMore: start > 0,
+        };
+      },
+      listCompactions: () => compactions,
+      listTurnUsage: () => usage,
     };
+    return writeThreadExport(store as never, threadId, format, filePath);
   }
 
-  private itemAskKind(item: Wire): string {
-    const kind = text(item.requestKind);
-    if (kind === "command" || kind === "file-read" || kind === "file-change" || kind === "permission") return kind;
-    return "tool";
-  }
+  /** Canonical clone is project-centric: starting one creates the canonical project,
+   * so a repo cloned in kone is a real T3 project everywhere, phone included. */
+  private readonly cloneInFlight = new Map<string, string>();
 
-  private emitPendingRuntimeRequests(threadId: string, projection: Wire): void {
-    const pending = new Set(
-      asArray(projection.runtimeRequests)
-        .filter((request) => text(request.status) === "pending")
-        .map((request) => text(request.id))
-        .filter(Boolean),
-    );
-    if (pending.size === 0) return;
-    const provider = this.providerForThread(asObject(projection.thread));
-    const source = asArray(projection.visibleTurnItems).length > 0
-      ? asArray(projection.visibleTurnItems).map((visible) => visible.item ?? visible)
-      : asArray(projection.turnItems);
-    for (const item of source) {
-      if (!pending.has(text(item.requestId))) continue;
-      if (text(item.type) !== "approval_request" && text(item.type) !== "user_input_request") continue;
-      this.handleTurnItem(threadId, item, provider, true);
-    }
-  }
-
-  private handleThreadValue(threadId: string, value: Wire): void {
-    if (value?.kind === "snapshot") {
-      const projection = asObject(value.projection);
-      this.upsertThread(asObject(projection.thread));
-      this.emitPendingRuntimeRequests(threadId, projection);
-      return;
-    }
-    if (value?.kind !== "event") return;
-    const event = asObject(value.event);
-    const type = text(event.type);
-    const payload = asObject(event.payload);
-    const provider = this.providerForThread({ providerInstanceId: payload.providerInstanceId ?? this.threadMeta(threadId).providerInstanceId });
-    if (type === "run.created" || type === "run.updated") {
-      this.handleRunEvent(threadId, payload, provider);
-      return;
-    }
-    if (type === "turn-item.updated") {
-      this.handleTurnItem(threadId, payload, provider);
-      return;
-    }
-    if (type === "runtime-request.updated") {
-      this.handleRuntimeRequest(threadId, payload, provider);
-      return;
-    }
-    if (type === "provider-thread.updated") {
-      const usage = asObject(payload.contextUsage);
-      if (usage.usedTokens !== undefined) {
-        this.emit({
-          ...this.baseEvent(threadId, provider),
-          type: "thread.token-usage.updated",
-          usage: {
-            contextUsed: Number(usage.usedTokens) || 0,
-            ...(usage.maxTokens !== undefined ? { contextWindow: Number(usage.maxTokens) || 0 } : {}),
-            ...(usage.inputTokens !== undefined ? { input: Number(usage.inputTokens) || 0 } : {}),
-            ...(usage.outputTokens !== undefined ? { output: Number(usage.outputTokens) || 0 } : {}),
-            ...(usage.totalProcessedTokens !== undefined ? { total: Number(usage.totalProcessedTokens) || 0 } : {}),
-            ...(usage.cachedInputTokens !== undefined ? { cacheReadTokens: Number(usage.cachedInputTokens) || 0 } : {}),
-            ...(usage.compactsAutomatically !== undefined ? { compactsAutomatically: usage.compactsAutomatically === true } : {}),
-          },
-        });
-      }
-      return;
-    }
-    if (type === "thread.updated") {
-      this.upsertThread(payload);
-      if (text(payload.title)) {
-        this.emit({ ...this.baseEvent(threadId, provider), type: "thread.title.updated", title: text(payload.title) });
-      }
+  private async gitClone(url: string, dest: string): Promise<{ root: string; name: string } | null> {
+    const tail = url.replace(/\/+$/, "").split("/").pop() ?? "repository";
+    const title = tail.replace(/\.git$/, "") || "repository";
+    const projectId = crypto.randomUUID();
+    this.cloneInFlight.set("active", projectId);
+    try {
+      const snapshot = await this.cloneAndWait(
+        {
+          projectId,
+          title,
+          createdAt: new Date().toISOString(),
+          remoteUrl: url,
+          destinationPath: dest,
+        },
+        () => {},
+      );
+      // SAFETY: canonical projectClone snapshots carry destinationPath per the contracts.
+      const snap = snapshot as { destinationPath?: string };
+      return {
+        root: snap.destinationPath ?? dest,
+        name: title,
+      };
+    } finally {
+      this.cloneInFlight.delete("active");
     }
   }
 
-  private runMap(threadId: string): Map<string, string> {
-    let map = this.runStates.get(threadId);
-    if (!map) {
-      map = new Map();
-      this.runStates.set(threadId, map);
-    }
-    return map;
-  }
-
-  private handleRunEvent(threadId: string, run: Wire, provider: ProviderKind): void {
-    const runId = text(run.id);
-    if (!runId) return;
-    const states = this.runMap(threadId);
-    const previous = states.get(runId);
-    const status = text(run.status);
-    states.set(runId, status);
-    const base = this.baseEvent(threadId, provider);
-    if (status === "queued" && previous !== "queued") {
-      this.emit({
-        ...base,
-        type: "turn.queued",
-        queueId: runId,
-        userBlockId: text(run.userMessageId, runId),
-        dispatchMode: "queue",
-        position: 1,
-        order: [runId],
-      });
-      return;
-    }
-    if (previous === "queued" && status !== "queued") {
-      this.emit({ ...base, type: "turn.promoted", queueId: runId, turnId: runId });
-    }
-    if (LIVE_RUN_STATUSES.has(status) && !this.startedRuns.has(runId)) {
-      this.startedRuns.add(runId);
-      this.emit({ ...base, type: "session.state.changed", state: "running" });
-      this.emit({ ...base, type: "turn.started", turnId: runId });
-      return;
-    }
-    if (status === "completed") {
-      if (this.settledRuns.has(runId)) return;
-      this.settledRuns.add(runId);
-      this.emit({ ...base, type: "turn.completed", turnId: runId });
-      this.emit({ ...base, type: "session.state.changed", state: "ready" });
-      return;
-    }
-    if (status === "failed" || status === "interrupted" || status === "cancelled" || status === "rolled_back") {
-      if (this.settledRuns.has(runId)) return;
-      this.settledRuns.add(runId);
-      this.emit({
-        ...base,
-        type: "turn.aborted",
-        turnId: runId,
-        reason: status === "failed" || status === "rolled_back" ? "failed" : "interrupted",
-        ...(text(run.error) ? { message: text(run.error) } : {}),
-      });
-      this.emit({ ...base, type: "session.state.changed", state: status === "failed" ? "error" : "ready" });
-    }
-  }
-
-  private handleTurnItem(threadId: string, item: Wire, provider: ProviderKind, forceReplay = false): void {
-    const runId = text(item.runId);
-    const base = { ...this.baseEvent(threadId, provider), turnId: runId };
-    if (text(item.type) === "approval_request" && text(item.requestId)) {
-      const requestId = text(item.requestId);
-      if (forceReplay || !this.emittedApprovals.has(requestId)) {
-        this.emittedApprovals.add(requestId);
-        this.emit({
-          ...base,
-          type: "approval.requested",
-          requestId,
-          approval: {
-            kind: this.itemAskKind(item),
-            title: text(item.prompt) || text(item.title) || text(item.input) || "Approval requested",
-            ...(text(item.reason) ? { detail: text(item.reason) } : {}),
-          },
-        });
-      }
-      return;
-    }
-    if (text(item.type) === "user_input_request" && text(item.requestId)) {
-      const requestId = text(item.requestId);
-      if (forceReplay || !this.emittedUserInputs.has(requestId)) {
-        this.emittedUserInputs.add(requestId);
-        this.emit({
-          ...base,
-          type: "user-input.requested",
-          requestId,
-          questions: asArray(item.questions).map((question) => ({
-            id: text(question.id),
-            header: text(question.header),
-            question: text(question.question),
-            options: asArray(question.options).map((option) => ({
-              label: text(option.label),
-              ...(text(option.description) ? { description: text(option.description) } : {}),
-            })),
-            ...(question.multiSelect === true ? { multiSelect: true } : {}),
-            fixedChoice: question.allowCustomAnswer === false,
-          })),
-        });
-      }
-      return;
-    }
-    if (text(item.type) === "compaction") {
-      this.emit({
-        ...this.baseEvent(threadId, provider),
-        type: "thread.state.changed",
-        state: "compacted",
-        beforeTokens: item.beforeTokens ?? null,
-        afterTokens: item.afterTokens ?? null,
-      });
-      return;
-    }
-    if (this.internalPreparationItem(item)) return;
-    const runtime = this.runtimeItem(item);
-    if (!runtime || !runId) return;
-    const status = this.itemStatus(item.status);
-    this.emit({
-      ...base,
-      type: status === "completed" || status === "failed" ? "item.completed" : item.status === "running" ? "item.updated" : "item.started",
-      item: runtime,
-    });
-  }
-
-  private handleRuntimeRequest(threadId: string, request: Wire, provider: ProviderKind): void {
-    const status = text(request.status);
-    if (status === "pending") return;
-    const requestId = text(request.id);
-    if (!requestId) return;
-    const base = this.baseEvent(threadId, provider);
-    if (text(request.kind) === "user_input") {
-      this.emit({ ...base, type: "user-input.resolved", requestId, answers: asObject(request.answers) });
-      return;
-    }
-    const decision = text(request.decision);
-    this.emit({
-      ...base,
-      type: "approval.resolved",
-      requestId,
-      decision: decision === "accept" || decision === "acceptForSession" || decision === "acceptAlways"
-        ? decision === "accept" ? "allow-once" : "allow-always"
-        : decision === "cancel" ? "reject-and-stop" : "reject-once",
-    });
+  private async gitCancelClone(): Promise<void> {
+    const projectId = this.cloneInFlight.get("active");
+    if (!projectId) return;
+    await this.projectCloneCancel(projectId).catch(() => {});
   }
 
   async call(method: string, args: Wire[]): Promise<Wire> {
     switch (method) {
       case "agent.surface": {
         const config = await this.config();
-        const surface = this.providerSurface(config);
+        const surface = t3ProviderSurface(config, this.options.replayAsCodex);
         return { version: 1, savedAt: Date.now(), statuses: surface.statuses, models: surface.models };
       }
       case "agent.discover":
-        return this.providerSurface(await this.config(true)).statuses;
+        return t3ProviderSurface(await this.config(true), this.options.replayAsCodex).statuses;
       case "agent.models": {
         const config = await this.config(true);
-        return this.providerSurface(config).models[text(args[0])] ?? [];
+        return t3ProviderSurface(config, this.options.replayAsCodex).models[text(args[0])] ?? [];
       }
       case "agent.warm":
         await this.config(true);
@@ -1467,42 +504,354 @@ class KoneT3Backend {
       case "agent.startSession":
         return await this.startSession(asObject(args[0]));
       case "agent.sendTurn":
-      case "agent.steerTurn":
         return await this.sendTurn(asObject(args[0]));
+      case "agent.steerTurn":
+        return await this.sendTurn({ ...asObject(args[0]), dispatchMode: "steer" });
+      case "agent.stopSubagent":
+        return await this.stopSubagent(String(args[0]), String(args[1]));
+      case "agent.steerSubagent":
+        return await this.steerSubagent(String(args[0]), String(args[1]), String(args[2]));
       case "agent.interrupt":
+        await this.interrupt(text(args[0]));
+        return null;
       case "agent.stop":
+        await this.stop(text(args[0]));
+        return null;
+      case "agent.stopChain":
+        return await this.stopChain(text(args[0]));
       case "agent.stopSession":
         await this.interrupt(text(args[0]));
         return null;
+      case "agent.worktreeSetup":
+        return await this.worktreeSetup(text(args[0]));
+      case "agent.moveThreadToWorktree":
+        return await this.moveThreadToWorktree(text(args[0]), text(args[1]) || undefined);
       case "agent.cancelWorkspace":
         this.cancelWorkspaceWhenActive(text(args[0]));
         return null;
+      case "agent.getProjectScript":
+        return await this.getProjectScript(text(args[0]), text(args[1]) as "setup" | "settle");
+      case "agent.setProjectScript":
+        return await this.setProjectScript(text(args[0]), text(args[1]) as "setup" | "settle", args[2] === null ? null : text(args[2]));
+
       case "agent.respond":
         await this.respond(text(args[0]), text(args[1]), text(args[2]));
         return null;
       case "agent.respondUserInput":
         return await this.respondUserInput(text(args[0]), text(args[1]), asObject(args[2]), args[3]);
+      case "agent.linkThreadPullRequest":
+        return await this.linkThreadPullRequest(text(args[0]), asObject(args[1]));
+      case "agent.unlinkThreadPullRequest":
+        return await this.unlinkThreadPullRequest(text(args[0]));
+      case "agent.threadPullRequestLink":
+        return await this.threadPullRequestLink(text(args[0]));
       case "agent.setThreadSelection":
         await this.setThreadSelection(text(args[0]), asObject(args[1]));
         return null;
+      case "agent.createSideChat":
+        return await this.createSideChat(asObject(args[0]));
+      case "agent.regenerateThreadTitle":
+        return await this.regenerateThreadTitle(text(args[0]));
+      case "agent.renameThread":
+        return await this.renameThread(text(args[0]), text(args[1]));
+      case "agent.handIn":
+        return await this.handIn(asObject(args[0]));
+      case "agent.forkThreadAtBlock":
+        return await this.forkThreadAtBlock(asObject(args[0]));
+      case "agent.rewindConversationOnly":
+        return await this.rewindConversationOnly(asObject(args[0]));
+      case "agent.createHandoff":
+        return await this.createHandoff(asObject(args[0]));
       case "agent.compactThread":
         return await this.compactThread(text(args[0]));
+      case "agent.usage.report":
+        return await this.usageReport(asObject(args[0]));
+      case "agent.quota.detect":
+        return await this.detectQuota(text(args[0]) as never);
+      case "agent.quota.fetch":
+        return await this.fetchQuota(text(args[0]) as never, asObject(args[1]));
+      case "agent.skills.listInvokable":
+        return await this.listInvokableSkills(text(args[0]) as never, args[1] === null ? null : text(args[1]));
       case "agent.uploadAttachment":
         return await this.uploadAttachment(asObject(args[0]));
       case "agent.discardAttachment":
         await this.rpc.call("attachments.delete", { attachmentId: text(args[1]) });
         return true;
+      case "agent.getAttachmentUrl":
+        return await this.attachmentUrl(text(args[0]));
       case "agent.getAttachmentPath":
+        return await this.attachmentPath(text(args[0]));
       case "agent.readVisualSource":
-        return null;
+        return await this.readVisualSource(text(args[0]));
+      case "agent.visualDocumentUrl":
+        return await this.visualDocumentUrl(text(args[0]), text(args[1]));
+      case "jev.route":
+        return await this.jevRoute(asObject(args[0]));
+      case "jev.status":
+        return await this.jevStatus();
+      case "inventory.scan":
+        return await this.inventoryScanNormalized(args[0]);
+      case "fs.home":
+        return await this.serverHomeDirectory();
       case "agent.showAttachmentInFolder":
-        return false;
+        return await this.showAttachment(text(args[0]));
+      case "roster.hydrate":
+        return await this.rosterHydrate(asObject(args[0]));
+      case "roster.create":
+        return await this.rosterCreate(asObject(args[0]));
+      case "roster.update":
+        return await this.rosterUpdate(asObject(args[0]));
+      case "roster.delete":
+        return await this.rosterDelete(asObject(args[0]));
+      case "roster.duplicate":
+        return await this.rosterDuplicate(asObject(args[0]));
+      case "roster.team":
+        return await this.rosterTeam(asObject(args[0]));
+      case "roster.addToTeam":
+        return await this.rosterAddToTeam(asObject(args[0]));
+      case "roster.removeFromTeam":
+        await this.rosterRemoveFromTeam(asObject(args[0]));
+        return null;
+      case "roster.bind":
+        return await this.rosterBind(asObject(args[0]));
+      case "roster.carry":
+        return await this.rosterCarry(asObject(args[0]));
+      case "roster.select":
+        await this.rosterSelect(asObject(args[0]));
+        return null;
+      case "presets.list":
+        return await this.presetsList();
+      case "presets.create":
+        return await this.presetsCreate(asObject(args[0]));
+      case "presets.update":
+        return await this.presetsUpdate(asObject(args[0]));
+      case "presets.delete":
+        return await this.presetsDelete(asObject(args[0]));
+      case "presets.nativeList":
+        return await this.presetsNativeList();
+      case "presets.nativeConfig":
+        return await this.presetsNativeConfig(asObject(args[0]));
+      case "presets.modelPreferences":
+        return await this.presetsModelPreferences();
+      case "presets.saveModelPreferences":
+        return await this.presetsSaveModelPreferences(asObject(args[0]));
+      case "agent.inboxList":
+        return await this.inboxList(text(args[0]));
+      case "agent.inboxHistory":
+        return await this.inboxHistory(text(args[0]), Number(args[1]) || 20);
+      case "agent.boardsList":
+        return await this.boardsList(text(args[0]));
+      case "scratchpad.list":
+        return await this.scratchpadList(text(asObject(args[0]).projectPath));
+      case "scratchpad.save":
+        return await this.scratchpadSave(asObject(args[0]));
+      case "scratchpad.delete":
+        await this.scratchpadDelete(asObject(args[0]));
+        return null;
+      case "agent.providerSettings.read":
+        return await this.providerSettingsRead();
+      case "agent.providerSettings.patch":
+        await this.providerSettingsPatch(text(args[0]), asObject(args[1]));
+        return { ok: true };
+      case "fs.listEntries":
+        return await this.projectListEntries(asObject(args[0]));
+      case "fs.readFile":
+        return await this.projectReadFile(asObject(args[0]));
+      case "fs.writeFile":
+        return await this.projectWriteFile(asObject(args[0]));
+      case "agent.refreshProviders":
+        return await this.serverRefreshProviders(asObject(args[0]));
+      case "agent.providerConfig":
+        return await this.serverConfig();
+      case "agent.providerUpdate":
+        return await this.serverUpdateProvider(asObject(args[0]));
+      case "agent.skills.internalRead":
+        return await this.skillsReadInternalSettings();
+      case "agent.skills.internalWrite":
+        return await this.skillsWriteInternalSettings(asObject(args[0]));
+      case "agent.skills.setSkill":
+        return await this.skillsSetSkillInternalState(asObject(args[0]), args[1] === true);
+      case "agent.skills.setPlugin":
+        return await this.skillsSetPluginInternalState(text(args[0]), args[1] === true);
+      case "agent.skills.readState":
+        return await this.skillStateRead(asObject(args[0]));
+      case "agent.skills.writeState":
+        return await this.skillStateWrite(asObject(args[0]), text(args[1]));
+      case "agent.skills.editFrontmatter":
+        return await this.skillMutate({
+          action: "edit",
+          skillMdPath: text(args[0]),
+          edits: asArray(args[1]).map((entry) => asObject(entry)),
+        });
+      case "agent.skills.remove":
+        return await this.skillMutate({ action: "trash", skillDir: text(args[0]) });
+      case "history.profileStats":
+        return await this.profileStats({ timeZone: text(args[0]) || "UTC" });
+      case "providerSignIn.authStart":
+        return await this.providerAuthStart(asObject(args[0]));
+      case "providerSignIn.authRespond":
+        return await this.providerAuthRespond(asObject(args[0]));
+      case "providerSignIn.authComplete":
+        return await this.providerAuthComplete(asObject(args[0]));
+      case "providerSignIn.authCancel":
+        return await this.providerAuthCancel(asObject(args[0]));
+      case "studio.load":
+        return await this.studioLoad();
+      case "studio.save":
+        return await this.studioSave(asObject(args[0]));
+      case "agent.tasks.get":
+        return await this.taskList(text(args[0]));
       case "agent.queuedTurns":
-        return [];
+        return await this.queuedTurns(text(args[0]));
+      case "agent.cancelQueuedTurn":
+        return await this.cancelQueuedTurn(text(args[0]), text(args[1]));
+      case "agent.reorderQueuedTurns":
+        return await this.reorderQueuedTurns(text(args[0]), asArray(args[1]).map((value) => text(value)));
+      case "agent.editQueuedTurn":
+        return await this.editQueuedTurn(text(args[0]), text(args[1]), asObject(args[2]));
+      case "agent.sendQueuedTurnNow":
+        return await this.sendQueuedTurnNow(text(args[0]), text(args[1]));
+      case "agent.turnCheckpoints":
+        return await this.turnCheckpoints(text(args[0]));
+      case "github.prs":
+        return await this.prs(text(args[0]), asObject(args[1]));
+      case "github.prDetail":
+        return await this.prDetail(text(args[0]), Number(args[1]));
+      case "github.prComment":
+        return await this.prComment(text(args[0]), Number(args[1]), text(args[2]));
+      case "github.issues":
+        return await this.issues(text(args[0]), asObject(args[1]));
+      case "github.issuesEnabled":
+        return await this.issuesEnabled(text(args[0]));
+      case "github.issueDetail":
+        return await this.issueDetail(text(args[0]), Number(args[1]));
+      case "github.issueComment":
+        return await this.issueComment(text(args[0]), Number(args[1]), text(args[2]));
+      case "github.issueAction":
+        return await this.issueAction(text(args[0]), Number(args[1]), text(args[2]));
+      case "github.createIssue":
+        return await this.createIssue(text(args[0]), asObject(args[1]));
+      case "git.status":
+        return await this.vcsStatus(text(args[0]));
+      case "git.branches":
+        return await this.vcsBranches(text(args[0]));
+      case "git.log":
+        return await this.vcsLog(text(args[0]), typeof args[1] === "number" ? args[1] : undefined, typeof args[2] === "number" ? args[2] : undefined);
+      case "git.diff":
+        return await this.vcsDiff(text(args[0]), text(args[1]), args[2] === true);
+      case "git.content":
+        return await this.vcsContent(text(args[0]), text(args[1]));
+      case "git.stage":
+        return await this.vcsStage(text(args[0]), asArray(args[1]).map((entry) => text(entry)));
+      case "git.unstage":
+        return await this.vcsUnstage(text(args[0]), asArray(args[1]).map((entry) => text(entry)));
+      case "git.discard":
+        return await this.vcsDiscard(text(args[0]), asArray(args[1]).map((entry) => text(entry)));
+      case "git.commit":
+        return await this.vcsCommit(text(args[0]), asObject(args[1]));
+      case "git.push":
+        return await this.vcsPush(text(args[0]), asObject(args[1]));
+      case "git.commitDetail":
+        return await this.vcsCommitDetail(text(args[0]), text(args[1]));
+      case "git.commitDiff":
+        return await this.vcsCommitDiff(text(args[0]), text(args[1]), text(args[2]));
+      case "git.branchCompare":
+        return await this.vcsBranchCompare(text(args[0]), text(args[1]), args[2] === true);
+      case "git.contributors":
+        return await this.vcsContributors(text(args[0]));
+      case "git.remotes":
+        return await this.vcsRemotes(text(args[0]));
+      case "git.checkoutCarrying":
+        return await this.vcsCheckoutCarrying(text(args[0]), text(args[1]));
+      case "git.setUpstream":
+        return await this.vcsSetUpstream(text(args[0]), text(args[1]), text(args[2]));
+      case "git.mergeBranch":
+        return await this.vcsMerge(text(args[0]), text(args[1]), asObject(args[2])?.noFf === true);
+      case "git.fastForward":
+        return await this.vcsFastForward(text(args[0]), text(args[1]));
+      case "git.renameBranch":
+        return await this.vcsRenameBranch(text(args[0]), text(args[1]), text(args[2]));
+      case "git.deleteBranch":
+        return await this.vcsDeleteBranch(text(args[0]), text(args[1]), asObject(args[2]));
+      case "git.continueOperation":
+        return await this.vcsContinueOperation(text(args[0]));
+      case "git.abortOperation":
+        return await this.vcsAbortOperation(text(args[0]));
+      case "git.repoState":
+        return await this.vcsRepoState(text(args[0]));
+      case "git.stashes":
+        return await this.vcsStashes(text(args[0]));
+      case "git.stashPush":
+        return await this.vcsStashPush(text(args[0]), asObject(args[1]));
+      case "git.stashApply":
+        return await this.vcsStashApply(text(args[0]), typeof args[1] === "number" ? args[1] : 0, asObject(args[2])?.pop === true);
+      case "git.stashDrop":
+        return await this.vcsStashDrop(text(args[0]), typeof args[1] === "number" ? args[1] : 0);
+      case "git.checkout":
+        return await this.vcsCheckout(text(args[0]), text(args[1]));
+      case "git.pull":
+        return await this.vcsPull(text(args[0]), asObject(args[1]));
+      case "git.fetch":
+        return await this.vcsFetch(text(args[0]), text(args[1]) || undefined);
+      case "git.createBranch":
+        return await this.vcsCreateBranch(text(args[0]), text(args[1]), asObject(args[2]));
+      case "git.readme":
+        return await this.vcsReadme(text(args[0]));
+      case "git.identity":
+        return await this.vcsIdentity(text(args[0]));
+      case "git.logo":
+        return await this.vcsLogo(text(args[0]));
+      case "git.readImage":
+        return await this.vcsReadImage(text(args[0]), text(args[1]));
+      case "git.clone":
+        return await this.gitClone(text(args[0]), text(args[1]));
+      case "git.cancelClone":
+        return await this.gitCancelClone();
+      case "git.create":
+        return await this.vcsCreateProject(asObject(args[0]) ?? {});
+      case "git.files":
+        return await this.vcsFiles(text(args[0]), text(args[1]));
+      case "git.worktrees":
+        return await this.vcsWorktrees(text(args[0]));
+      case "git.worktreeAdd":
+        return await this.vcsWorktreeAdd(text(args[0]), asObject(args[1]) ?? {});
+      case "git.worktreeRemove":
+        return await this.vcsWorktreeRemove(text(args[0]), asObject(args[1]) ?? {});
+      case "git.worktreePrune":
+        return await this.vcsWorktreePrune(text(args[0]));
+      case "git.detect": {
+        const status = await this.vcsStatus(text(args[0]));
+        if (status === null) return null;
+        // SAFETY: the additive module emits kone's rich status shape plus root.
+        const rich = status as { root: string; branch: string | null; detached: boolean; ahead: number; behind: number; staged: number; unstaged: number; untracked: number; clean: boolean };
+        return {
+          root: rich.root,
+          name: rich.root.split("/").filter(Boolean).pop() ?? rich.root,
+          branch: rich.branch,
+          detached: rich.detached,
+          ahead: rich.ahead,
+          behind: rich.behind,
+          changeCount: rich.staged + rich.unstaged + rich.untracked,
+          clean: rich.clean,
+        };
+      }
+      case "git.runStackedAction":
+        return await this.runStackedAction({ ...(asObject(args[1]) ?? {}), dir: text(args[0]) }, () => {});
+      case "git.generateCommitMessage": {
+        const opts = asObject(args[1]);
+        const branch = opts && typeof opts.branch === "string" ? opts.branch : null;
+        return await this.vcsGenerateCommitMessage(text(args[0]), branch);
+      }
+      case "agent.previewTurnCheckpoint":
+        return await this.previewTurnCheckpoint(text(args[0]), text(args[1]));
+      case "agent.revertTurnCheckpoint":
+        return await this.revertTurnCheckpoint(text(args[0]), text(args[1]), args[2] === true);
       case "agent.spawnChildren":
-        return [];
+        return await this.spawnChildren(text(args[0]));
       case "agent.spawnChildrenPage":
-        return { items: [], total: 0, nextCursor: null };
+        return await this.spawnChildrenPage(text(args[0]), asObject(args[1]));
+      case "agent.exportThread":
+        return await this.exportCanonicalThread(text(args[0]), text(args[1]), text(args[2]));
       case "agent.history.list":
         return await this.historyList(text(args[0]), asObject(args[1]));
       case "agent.history.latest": {
@@ -1513,8 +862,14 @@ class KoneT3Backend {
         return await this.storedThread(text(args[0]));
       case "agent.history.threadPage":
         return await this.threadPage(text(args[0]), asObject(args[1]));
+      case "agent.history.handInsForThread":
+        return await this.handInsForThread(text(args[0]));
+      case "agent.history.continuationsFromSource":
+        return await this.continuationsFromSource(text(args[0]));
+      case "agent.history.compactions":
+        return await this.compactions(text(args[0]));
       case "agent.history.turnTraces":
-        return [];
+        return await this.turnTraces(text(args[0]));
       case "agent.history.search":
         return await this.searchConversations(text(args[0]), asObject(args[1]));
       case "agent.history.archive":

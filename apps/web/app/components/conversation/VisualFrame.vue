@@ -35,7 +35,7 @@ const ready = ref(false);
 const unavailable = ref(false);
 const image = ref<{ src: string; alt: string } | null>(null);
 
-const { src, reload } = useVisualFrame(props.visual.attachmentId, frame, {
+const { src, reload } = useVisualFrame(props.visual, frame, {
   onHeight: (next) => (reported.value = next),
   onReady: () => (ready.value = true),
   onImage: (source, alt) => (image.value = { src: source, alt }),

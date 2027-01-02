@@ -1,10 +1,15 @@
 import { onBeforeUnmount, onMounted, ref, type Ref } from "vue";
 import {
+  canonicalLinkResult,
+  canonicalVisualThemeFragment,
+  canonicalVisualThemeMessage,
+  parseCanonicalFrameMessage,
   VisualFrameMessageSchema,
   visualThemeFragment,
   visualThemeMessage,
   visualUrl,
   type VisualKeyPress,
+  type VisualRef,
   type VisualTheme,
 } from "@kone/protocol/visual-render";
 import { isAppChord } from "~/composables/useShortcuts";
@@ -70,10 +75,16 @@ export interface VisualFrameHandlers {
 }
 
 export function useVisualFrame(
-  attachmentId: string,
+  visual: VisualRef,
   frame: Ref<HTMLIFrameElement | null>,
   handlers: VisualFrameHandlers,
 ) {
+  const attachmentId = visual.attachmentId;
+  // Canonical T3 documents are served inline by the server and speak
+  // canonical's dialect; kone's own visuals live on the local scheme. The two
+  // differ in where the frame points and in three message spellings — the
+  // envelope, the size method and the theme handshake are shared.
+  const canonical = visual.canonical === true;
   // Set on mount, where the window's colours can be read: the address is the
   // frame's identity, and changing it would reload the visual and lose
   // whatever the reader had done in it. Later themes arrive as messages; only
@@ -102,6 +113,31 @@ export function useVisualFrame(
   function onMessage(event: MessageEvent): void {
     const target = frame.value?.contentWindow;
     if (!target || event.source !== target) return;
+    if (canonical) {
+      const message = parseCanonicalFrameMessage(event.data);
+      if (!message) return;
+      switch (message.kind) {
+        case "size":
+          reportHeight(message.height);
+          handlers.onReady?.();
+          return;
+        case "escape":
+          handlers.onEscape?.();
+          return;
+        case "key": {
+          const press = keyEvent(message.press);
+          if (isAppChord(press)) frame.value?.dispatchEvent(press);
+          return;
+        }
+        case "image":
+          if (message.src) handlers.onImage?.(message.src, message.alt);
+          return;
+        case "link":
+          window.open(message.url, "_blank", "noopener");
+          target.postMessage(canonicalLinkResult(message.id), "*");
+      }
+      return;
+    }
     const parsed = VisualFrameMessageSchema.safeParse(event.data);
     if (!parsed.success) return;
     const message = parsed.data;
@@ -138,7 +174,8 @@ export function useVisualFrame(
     pending = 0;
     // An opaque origin matches no target origin but "*"; what goes out is
     // colours, which any visual may see.
-    frame.value?.contentWindow?.postMessage(visualThemeMessage(readVisualTheme(frame.value)), "*");
+    const theme = readVisualTheme(frame.value);
+    frame.value?.contentWindow?.postMessage(canonical ? canonicalVisualThemeMessage(theme) : visualThemeMessage(theme), "*");
   }
 
   // The address carries the theme of the moment it was set, and a lazy frame
@@ -156,15 +193,42 @@ export function useVisualFrame(
     return visualUrl(attachmentId) + (loads ? `?load=${loads}` : "") + visualThemeFragment(readVisualTheme(frame.value));
   }
 
+  // A canonical document's address is a server-minted asset URL, which arrives
+  // asynchronously: the frame stays empty for the beat the mint takes, then
+  // loads once. The theme rides the fragment as it does for kone's own scheme,
+  // under canonical's key.
+  async function loadCanonical(): Promise<void> {
+    const theme = readVisualTheme(frame.value);
+    const mint = window.koneDesktop?.agent?.visualDocumentUrl;
+    if (!mint) {
+      handlers.onUnavailable?.();
+      return;
+    }
+    const url = await mint(attachmentId, visual.title).catch(() => null);
+    if (!url) {
+      handlers.onUnavailable?.();
+      return;
+    }
+    src.value = url + (loads ? `${url.includes("?") ? "&" : "?"}load=${loads}` : "") + canonicalVisualThemeFragment(theme);
+  }
+
   /** Load the visual afresh, as it was first shown. */
   function reload(): void {
     loads += 1;
     sentHeight = false;
+    if (canonical) {
+      void loadCanonical();
+      return;
+    }
     src.value = address();
   }
 
   onMounted(() => {
-    src.value = address();
+    if (canonical) {
+      void loadCanonical();
+    } else {
+      src.value = address();
+    }
     loaded = frame.value;
     loaded?.addEventListener("load", onLoad);
     window.addEventListener("message", onMessage);

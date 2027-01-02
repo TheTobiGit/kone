@@ -137,17 +137,8 @@ watch(
 
     // The list behind the portal may predate the retention sweep — run the
     // sweep first, then re-read the shown view once, so quiet threads settle
-    // while someone is looking instead of mid-thread later. Sequenced, not
-    // raced: the sweep's stamps land before the read, so the view settles in
-    // one pass instead of the reload racing the sweep and the fan-out
-    // correcting it a beat later. Silent — an open never flashes loading. The
-    // kept-alive other views re-read on their own activation.
-    try {
-      await window.koneDesktop?.agent?.sweepRetention?.();
-    } catch {
-      // Retention is a convenience — a failed sweep still leaves the reload.
-    }
-
+    // Silent — an open never flashes loading. The kept-alive other views
+    // re-read on their own activation.
     listRef.value?.reload(true);
   },
   { immediate: true },

@@ -1,31 +1,20 @@
 import { once } from "node:events";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeTheme, net, protocol, shell } from "electron";
 import { z } from "zod";
 
-import { getAgentService, prepareQuitResumeForQuit, registerAgentIpc, shutdownAgents } from "./agent/agent-ipc.js";
-import { getConversationStore } from "@kone/agent-core/ConversationStore.js";
-import { setUserDataDir } from "@kone/agent-core/userDataDir.js";
 import { resolveAppProtocolPath } from "./appProtocol.js";
 import { installMainLog } from "./mainLog.js";
-import { resolveAttachmentProtocolPath } from "./attachmentProtocol.js";
 import { createLocalImageGrants } from "./localImageProtocol.js";
-import { serveVisual } from "./visualProtocol.js";
 import { isRendererOriginNavigation, parseSafeExternalUrl } from "./lib/safeExternalUrl.js";
 import { titleBarOptions } from "./chrome.js";
-import { registerFsIpc } from "./modules/fs/fs.js";
-import { cancelAllClones, registerGitIpc } from "./modules/git/index.js";
 import { registerSystemIpc } from "./modules/system/system.js";
-import { registerStudioIpc } from "./modules/studio/index.js";
-import { registerRosterIpc } from "./modules/roster/index.js";
 import { registerAvatarsIpc } from "./modules/avatars/index.js";
-import { registerPresetsIpc } from "./modules/presets/index.js";
 import { registerAppStateIpc } from "./modules/appState/index.js";
-import { registerScratchpadIpc } from "./modules/scratchpad/index.js";
-import { registerJevIpc } from "./modules/jev/index.js";
 import { registerTerminalIpc, shutdownTerminals } from "./modules/terminal/index.js";
 import {
   bindWindowChromeEvents,
@@ -40,10 +29,6 @@ import {
   RENDERER_RECOVERY_WINDOW_MS,
 } from "./windowState.js";
 
-// The agent layer takes its state directory by injection rather than importing
-// electron itself, so main resolves it once here — before any store is touched.
-// (`userData` is available pre-`whenReady`.)
-setUserDataDir(app.getPath("userData"));
 // Before anything else can log: what the main process prints is otherwise
 // kept nowhere, and a failure in it leaves nothing to read afterwards.
 installMainLog({ dir: path.join(app.getPath("userData"), "logs") });
@@ -112,26 +97,41 @@ configureLinuxShell();
 // No "unsafe-eval", no remote scripts: scripts/styles come from the bundle
 // itself ("self"/app:), with "unsafe-inline" kept because Nuxt emits inline
 // <script>/<style> (theme boot script, Vue SFC styles). Images/fonts may also
-// come from attachment:, data:, blob: and https: (avatars, repo logos), and
+// come from data:, blob: and https: (avatars, repo logos), and
 // from local-image: (files on disk an agent's reply shows, each one vouched
 // for by main before the renderer can name it).
 // Dev (localhost:3001) intentionally gets no CSP — Vite HMR needs
 // unsafe-eval/inline, and the dev warning is silenced via
 // ELECTRON_DISABLE_SECURITY_WARNINGS in scripts/dev.ts instead.
+const t3ServerCspSources = () => {
+  const configured = process.env.KONE_T3_SERVER_URL?.trim();
+  if (!configured) return { connect: [], img: [] };
+  try {
+    const url = new URL(configured);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return { connect: [], img: [] };
+    const socket = new URL(url);
+    socket.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    return { connect: [url.origin, socket.origin], img: [url.origin] };
+  } catch {
+    return { connect: [], img: [] };
+  }
+};
+const t3CspSources = t3ServerCspSources();
+
 const PROD_CSP = [
   "default-src 'self' app:",
   "script-src 'self' app: 'unsafe-inline'",
   "style-src 'self' app: 'unsafe-inline' https:",
-  "img-src 'self' app: attachment: local-image: data: blob: https:",
+  `img-src 'self' app: local-image: data: blob: https:${t3CspSources.img.map((source) => ` ${source}`).join("")}`,
   "font-src 'self' app: data: https:",
-  "connect-src 'self' app: attachment: https:",
-  "media-src 'self' app: attachment: data: blob:",
+  `connect-src 'self' app: https:${t3CspSources.connect.map((source) => ` ${source}`).join("")}`,
+  "media-src 'self' app: data: blob:",
   "worker-src 'self' blob:",
   "object-src 'none'",
   "base-uri 'self' app:",
   "form-action 'none'",
-  // Agents' visuals, and nothing else: each runs sandboxed on its own scheme.
-  "frame-src kone-visual:",
+  // Canonical agent visuals render sandboxed straight from the T3 server.
+  `frame-src${t3CspSources.img.map((source) => ` ${source}`).join("")}${t3CspSources.img.length === 0 ? " 'none'" : ""}`,
 ].join("; ");
 
 let mainWindow: BrowserWindow | null = null;
@@ -147,29 +147,9 @@ protocol.registerSchemesAsPrivileged([
     },
   },
   {
-    scheme: "attachment",
-    privileges: {
-      secure: true,
-      standard: true,
-      supportFetchAPI: true,
-      corsEnabled: true,
-      stream: true,
-    },
-  },
-  {
     // Images only: no fetch or CORS privileges, so a granted file can be
     // shown in an <img> but its bytes can't be read back by script.
     scheme: "local-image",
-    privileges: {
-      secure: true,
-      standard: true,
-    },
-  },
-  {
-    // Standard and secure so a visual gets a real URL to resolve against and a
-    // secure context for the APIs that need one; no fetch or CORS privileges,
-    // since nothing is ever meant to read a visual but the frame showing it.
-    scheme: "kone-visual",
     privileges: {
       secure: true,
       standard: true,
@@ -224,18 +204,6 @@ function registerAppProtocol() {
   });
 }
 
-function registerAttachmentProtocol() {
-  protocol.handle("attachment", async (request) => {
-    const filePath = await resolveAttachmentProtocolPath(request.url);
-
-    if (filePath === null) {
-      return new Response("Not found", { status: 404 });
-    }
-
-    return net.fetch(pathToFileURL(filePath).toString());
-  });
-}
-
 const LocalImageGrantInput = z.object({
   path: z.string(),
   threadId: z.string().nullish(),
@@ -244,10 +212,10 @@ type LocalImageGrantInput = z.infer<typeof LocalImageGrantInput>;
 
 function registerLocalImageProtocol() {
   const localImageGrants = createLocalImageGrants({
-    threadCwd: (threadId) => {
-      const store = getConversationStore();
-      return store.threadWorkspace(threadId)?.worktreePath ?? store.threadProjectPath(threadId);
-    },
+    // The agent-core store that resolved thread working directories is deleted
+    // (the T3 server owns threads now); thread-scoped local-image grants no
+    // longer resolve. Logo/asset reads flow through the canonical server.
+    threadCwd: () => null,
   });
 
   protocol.handle("local-image", async (request) => {
@@ -269,9 +237,6 @@ function registerLocalImageProtocol() {
   });
 }
 
-function registerVisualProtocol() {
-  protocol.handle("kone-visual", (request) => serveVisual(request.url));
-}
 
 // One kone at a time. A second launch must not open a fresh process: every
 // fresh process runs the conversation store's recovery pass on its first DB
@@ -286,35 +251,15 @@ if (!gotSingleInstanceLock) {
 
 function registerIpc() {
   // Directory browsing for the in-app folder picker.
-  registerFsIpc();
-
-  // Git inspection (recognize repos, read status / branches / commits).
-  registerGitIpc();
+  ipcMain.handle("fs:home", () => os.homedir());
 
   // Host-machine facts (the signed-in account's username, …).
   registerSystemIpc();
 
-  // Agent layer: discover the user's installed agent CLIs and drive them
-  // (Codex first). Streams runtime events on the "agent:event" channel.
-  registerAgentIpc();
-
   // Integrated terminal: node-pty shells, streamed on "terminal:event".
   registerTerminalIpc();
 
-  // Per-project scratchpad documents (markdown notes).
-  registerScratchpadIpc();
-
   // Jev: the router that picks which agent answers a request.
-  registerJevIpc();
-
-  // The studio plane: one row of panes per project (order, kinds, widths, focus).
-  registerStudioIpc();
-
-  // The roster: the agents you can hand work to, and each project's team.
-  registerRosterIpc();
-
-  // Preset sub-agents: reusable definitions a spawn is cut from.
-  registerPresetsIpc();
 
   // What the renderer knows about itself and the main process does not — the
   // resolved agent roster and the thread strip's settings — mirrored so the
@@ -435,9 +380,6 @@ async function createWindow() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.webContents.setBackgroundThrottling(true);
     mainWindow.show();
-    setTimeout(() => {
-      void getAgentService().warm().catch(() => {});
-    }, 250);
   });
 
   // Window-open and in-window navigations must use the same http(s)-only gate
@@ -457,15 +399,6 @@ async function createWindow() {
     event.preventDefault();
     const externalUrl = parseSafeExternalUrl(url);
     if (externalUrl) void shell.openExternal(externalUrl);
-  });
-
-  // An agent's visual stays the visual it was shown as: a frame on the visual
-  // scheme that tries to go anywhere else is stopped, whatever the CSP in
-  // force (dev has none). Links the reader clicks reach the browser through
-  // the frame's own message, not by navigating.
-  mainWindow.webContents.on("will-frame-navigate", (event) => {
-    if (event.isMainFrame) return;
-    if (event.frame?.url.startsWith("kone-visual:") && !event.url.startsWith("kone-visual:")) event.preventDefault();
   });
 
   if (isDev) {
@@ -514,9 +447,7 @@ if (gotSingleInstanceLock) {
     if (!isDev) {
       registerAppProtocol();
     }
-    registerAttachmentProtocol();
     registerLocalImageProtocol();
-    registerVisualProtocol();
 
     const devIcon = getDevIconPath();
     if (devIcon) {
@@ -563,19 +494,8 @@ if (gotSingleInstanceLock) {
     if (teardownStarted) return;
     event.preventDefault();
     teardownStarted = true;
-    cancelAllClones();
     void (async () => {
-      // Durable quit-resume first: snapshot genuinely in-flight turns to disk
-      // so the next launch can continue them, then interrupt those turns. The
-      // record must be durable before the process starts dying; a failed write
-      // falls back to a plain interrupt-and-quit inside. Bounded by the same
-      // hard stop as the teardown below.
-      try {
-        await prepareQuitResumeForQuit();
-      } catch (err) {
-        console.error("[main] quit-resume prepare failed:", err);
-      }
-      const teardown = Promise.allSettled([shutdownAgents(), shutdownTerminals()]);
+      const teardown = Promise.allSettled([shutdownTerminals()]);
       const hardStop = new Promise<void>((resolve) =>
         setTimeout(resolve, QUIT_TEARDOWN_TIMEOUT_MS),
       );

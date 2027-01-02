@@ -35,7 +35,7 @@ const zoomLabel = computed(() => `${Math.round(zoom.value * 100)}%`);
 const image = ref<{ src: string; alt: string } | null>(null);
 // Escape closes the viewer from inside the visual too, where the key never
 // reaches the window.
-const { src } = useVisualFrame(props.visual.attachmentId, frame, {
+const { src } = useVisualFrame(props.visual, frame, {
   onHeight: (reported) => {
     height.value = Math.min(reported, window.innerHeight / zoom.value);
   },

@@ -1,43 +1,59 @@
 {
   "$schema": "https://turbo.build/schema.json",
   "ui": "tui",
-  "globalPassThroughEnv": ["TYPESAFE_API_KEY"],
+  "globalPassThroughEnv": [
+    "TYPESAFE_API_KEY"
+  ],
   "tasks": {
     "build": {
-      "dependsOn": ["^build"],
+      "dependsOn": [
+        "^build"
+      ],
       "inputs": [
         "$TURBO_DEFAULT$",
-        ".env*",
-        "../../packages/agent-core/src/**",
-        "../../packages/git-core/src/**"
+        ".env*"
       ],
-      "outputs": ["dist/**", ".nuxt/**", ".output/**", "resources/**"]
+      "outputs": [
+        "dist/**",
+        ".nuxt/**",
+        ".output/**",
+        "resources/**"
+      ]
     },
     "package": {
-      "dependsOn": ["build"],
-      "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": ["release/**"]
+      "dependsOn": [
+        "build"
+      ],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        ".env*"
+      ],
+      "outputs": [
+        "release/**"
+      ]
     },
     "install:local": {
       "cache": false
     },
     "lint": {
-      "dependsOn": ["^lint"]
+      "dependsOn": [
+        "^lint"
+      ]
     },
     "check-types": {
-      "dependsOn": ["^check-types"],
+      "dependsOn": [
+        "^check-types"
+      ],
       "inputs": [
-        "$TURBO_DEFAULT$",
-        "../../packages/agent-core/src/**",
-        "../../packages/git-core/src/**"
+        "$TURBO_DEFAULT$"
       ]
     },
     "test": {
-      "dependsOn": ["^test"],
+      "dependsOn": [
+        "^test"
+      ],
       "inputs": [
-        "$TURBO_DEFAULT$",
-        "../../packages/agent-core/src/**",
-        "../../packages/git-core/src/**"
+        "$TURBO_DEFAULT$"
       ]
     },
     "dev": {

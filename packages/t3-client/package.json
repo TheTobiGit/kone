@@ -1,0 +1,44 @@
+{
+  "name": "@kone/t3-client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./providerSurface": {
+      "types": "./src/providerSurface.ts",
+      "default": "./src/providerSurface.ts"
+    },
+    "./threadSurface": {
+      "types": "./src/threadSurface.ts",
+      "default": "./src/threadSurface.ts"
+    },
+    "./queueSurface": {
+      "types": "./src/queueSurface.ts",
+      "default": "./src/queueSurface.ts"
+    },
+    "./traceSurface": {
+      "types": "./src/traceSurface.ts",
+      "default": "./src/traceSurface.ts"
+    },
+    "./worktreeSurface": {
+      "types": "./src/worktreeSurface.ts",
+      "default": "./src/worktreeSurface.ts"
+    },
+    "./spawnSurface": {
+      "types": "./src/spawnSurface.ts",
+      "default": "./src/spawnSurface.ts"
+    },
+    "./koneBackend": {
+      "types": "./src/koneBackend.ts",
+      "default": "./src/koneBackend.ts"
+    }
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@kone/config": "workspace:*",
+    "typescript": "catalog:"
+  }
+}
