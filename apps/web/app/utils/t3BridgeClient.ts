@@ -16,6 +16,7 @@ import type {
   WritableSkillState,
   StateWriteResult,
   SkillFrontmatterEdit,
+  ProfileStats,
   SkillMutateResult,
   KoneAgentInventoryApi,
   KoneAgentSkillsApi,
@@ -1138,7 +1139,53 @@ export function createT3KoneAgentApiParts(
     return () => modelListeners.delete(cb);
   };
 
+  const canonicalProfileStats = async (): Promise<ProfileStats> => {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    try {
+      const raw = directBackend
+        ? await directOrDaemon(
+            () => directBackend.profileStats({ timeZone }),
+            () => call("history.profileStats", [timeZone]),
+          )
+        : await call("history.profileStats", [timeZone]);
+      // SAFETY: the server encodes answers through the KoneProfileStats wire
+      // schema, which mirrors this shape field-for-field by construction;
+      // provider strings are the canonical UsageProviderKind literals.
+      const stats = raw as {
+        generatedAt: number;
+        totals: ProfileStats["totals"];
+        streak: ProfileStats["streak"];
+        activity: ProfileStats["activity"];
+        hours: ProfileStats["hours"];
+        mostActiveHour: number | null;
+        providers: ProfileStats["providers"];
+        models: ProfileStats["models"];
+        projects: Array<{ projectId: string; name: string; prompts: number }>;
+      };
+      return {
+        generatedAt: stats.generatedAt,
+        totals: stats.totals,
+        streak: stats.streak,
+        activity: stats.activity,
+        hours: stats.hours,
+        mostActiveHour: stats.mostActiveHour,
+        providers: stats.providers,
+        models: stats.models,
+        reasoning: [],
+        projects: stats.projects.map((entry) => ({
+          path: entry.projectId,
+          name: entry.name,
+          prompts: entry.prompts,
+        })),
+      };
+    } catch (error) {
+      const unavailable = error instanceof Error && error.message.includes("Unknown request tag: kone.profileStats");
+      if (!unavailable || !fallback?.history?.profileStats) throw error;
+      return await fallback.history.profileStats();
+    }
+  };
   const historyOverrides: Partial<KoneAgentHistoryApi> = {
+    profileStats: canonicalProfileStats,
     latest: directBackend
       ? (projectPath) => directOrDaemon(
           async () => (await directBackend.historyList(projectPath))[0] ?? null,

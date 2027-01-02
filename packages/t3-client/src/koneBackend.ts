@@ -1793,6 +1793,11 @@ export class T3KoneBackend {
     return asObject(result);
   }
 
+  async profileStats(input: Wire): Promise<Wire> {
+    const result = await this.rpc.call("kone.profileStats", input);
+    return asObject(result);
+  }
+
   async serverHomeDirectory(): Promise<string | null> {
     const config = asObject(await this.rpc.call("server.getConfig", {}));
     const home = text(config.homeDirectory);

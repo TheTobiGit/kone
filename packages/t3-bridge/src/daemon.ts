@@ -685,6 +685,8 @@ class KoneT3Backend extends T3KoneBackend {
         });
       case "agent.skills.remove":
         return await this.skillMutate({ action: "trash", skillDir: text(args[0]) });
+      case "history.profileStats":
+        return await this.profileStats({ timeZone: text(args[0]) || "UTC" });
       case "studio.load":
         return await this.studioLoad();
       case "studio.save":
