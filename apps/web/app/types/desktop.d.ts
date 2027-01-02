@@ -2768,9 +2768,6 @@ export type KoneAgentHistoryApi = {
   /** Pin (or unpin) a thread — pins live in the DB so they follow the thread
    *  across browser profiles. */
   setPinned: (threadId: string, pinned: boolean) => Promise<void>;
-  listThreadReferences: (ownerThreadId: string) => Promise<string[]>;
-  attachThreadReference: (ownerThreadId: string, targetThreadId: string) => Promise<boolean>;
-  detachThreadReference: (ownerThreadId: string, targetThreadId: string) => Promise<boolean>;
   /** Mark a thread done (you are finished with its claim on you), or take the
    *  mark off. Stored in the DB beside pins, so it follows the thread across
    *  profiles. Not archive: the thread stays in the live list, and it starts
