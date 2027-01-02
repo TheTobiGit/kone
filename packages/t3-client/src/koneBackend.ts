@@ -1778,6 +1778,21 @@ export class T3KoneBackend {
     return asObject(result);
   }
 
+  async skillStateRead(query: Wire): Promise<Wire> {
+    const result = await this.rpc.call("kone.skillStateRead", query);
+    return asObject(result);
+  }
+
+  async skillStateWrite(query: Wire, state: string): Promise<Wire> {
+    const result = await this.rpc.call("kone.skillStateWrite", { query, state });
+    return asObject(result);
+  }
+
+  async skillMutate(input: Wire): Promise<Wire> {
+    const result = await this.rpc.call("kone.skillMutate", input);
+    return asObject(result);
+  }
+
   async serverHomeDirectory(): Promise<string | null> {
     const config = asObject(await this.rpc.call("server.getConfig", {}));
     const home = text(config.homeDirectory);

@@ -11,6 +11,12 @@ import type {
   KoneAgentApi,
   KoneAgentHistoryApi,
   AgentInventory,
+  SkillStateQuery,
+  SkillStateResult,
+  WritableSkillState,
+  StateWriteResult,
+  SkillFrontmatterEdit,
+  SkillMutateResult,
   KoneAgentInventoryApi,
   KoneAgentSkillsApi,
   KoneAgentQuotaApi,
@@ -1706,13 +1712,88 @@ export function createT3KoneAgentApiParts(
       legacySkills?.setPluginInternalState ? () => legacySkills.setPluginInternalState!(pluginIdOrDir, enabled) : undefined,
     ),
   };
-  // SAFETY: the fallback owns the unmigrated skill-management methods (state,
-  // frontmatter, removal — filesystem operations on the workspace). This object
-  // replaces listInvokable with the canonical server catalog and the internal
-  // toggle persistence with the additive roaming module.
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- the daemon's error channel is untyped by definition; instanceof narrowing is the parse.
+  const skillRpcUnavailable = (error: unknown): boolean =>
+    error instanceof Error && /Unknown request tag: kone\.skill(StateRead|StateWrite|Mutate)/.test(error.message);
+  const skillStateOverrides = {
+    readState: async (query: SkillStateQuery): Promise<SkillStateResult> => {
+      try {
+        if (directBackend) {
+          // SAFETY: the server encodes answers through the KoneSkillStateResult wire
+          // schema, which mirrors this type field-for-field by construction.
+          return (await directOrDaemon(
+            () => directBackend.skillStateRead(query),
+            () => call("agent.skills.readState", [query]),
+          )) as SkillStateResult;
+        }
+        // SAFETY: same wire-schema mirror as the direct path above.
+        return (await call("agent.skills.readState", [query])) as SkillStateResult;
+      } catch (error) {
+        if (!skillRpcUnavailable(error) || !legacySkills?.readState) throw error;
+        return await legacySkills.readState(query);
+      }
+    },
+    writeState: async (query: SkillStateQuery, state: WritableSkillState): Promise<StateWriteResult> => {
+      try {
+        if (directBackend) {
+          // SAFETY: the server encodes answers through the KoneStateWriteResult wire
+          // schema, which mirrors this type field-for-field by construction.
+          return (await directOrDaemon(
+            () => directBackend.skillStateWrite(query, state),
+            () => call("agent.skills.writeState", [query, state]),
+          )) as StateWriteResult;
+        }
+        // SAFETY: same wire-schema mirror as the direct path above.
+        return (await call("agent.skills.writeState", [query, state])) as StateWriteResult;
+      } catch (error) {
+        if (!skillRpcUnavailable(error) || !legacySkills?.writeState) throw error;
+        return await legacySkills.writeState(query, state);
+      }
+    },
+    editFrontmatter: async (
+      skillMdPath: string,
+      edits: SkillFrontmatterEdit[],
+    ): Promise<SkillMutateResult> => {
+      try {
+        if (directBackend) {
+          // SAFETY: the server encodes answers through the KoneSkillMutateResult wire
+          // schema, which mirrors this type field-for-field by construction.
+          return (await directOrDaemon(
+            () => directBackend.skillMutate({ action: "edit", skillMdPath, edits }),
+            () => call("agent.skills.editFrontmatter", [skillMdPath, edits]),
+          )) as SkillMutateResult;
+        }
+        // SAFETY: same wire-schema mirror as the direct path above.
+        return (await call("agent.skills.editFrontmatter", [skillMdPath, edits])) as SkillMutateResult;
+      } catch (error) {
+        if (!skillRpcUnavailable(error) || !legacySkills?.editFrontmatter) throw error;
+        return await legacySkills.editFrontmatter(skillMdPath, edits);
+      }
+    },
+    remove: async (skillDir: string): Promise<SkillMutateResult> => {
+      try {
+        if (directBackend) {
+          // SAFETY: same wire-schema mirror as editFrontmatter above.
+          return (await directOrDaemon(
+            () => directBackend.skillMutate({ action: "trash", skillDir }),
+            () => call("agent.skills.remove", [skillDir]),
+          )) as SkillMutateResult;
+        }
+        // SAFETY: same wire-schema mirror as editFrontmatter above.
+        return (await call("agent.skills.remove", [skillDir])) as SkillMutateResult;
+      } catch (error) {
+        if (!skillRpcUnavailable(error) || !legacySkills?.remove) throw error;
+        return await legacySkills.remove(skillDir);
+      }
+    },
+  };
+  // SAFETY: every override satisfies its slot in KoneAgentSkillsApi by the wire
+  // schema mirrors documented at each method; the rest passes through from the
+  // fallback unchanged.
   const skills = {
     ...fallback?.skills,
     ...skillSettingsOverrides,
+    ...skillStateOverrides,
     listInvokable: directBackend
       ? (provider: ProviderKind, cwd: string | null) => directOrDaemon(
           () => directBackend.listInvokableSkills(provider, cwd),

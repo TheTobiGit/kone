@@ -673,6 +673,18 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.skillsSetSkillInternalState(asObject(args[0]), args[1] === true);
       case "agent.skills.setPlugin":
         return await this.skillsSetPluginInternalState(text(args[0]), args[1] === true);
+      case "agent.skills.readState":
+        return await this.skillStateRead(asObject(args[0]));
+      case "agent.skills.writeState":
+        return await this.skillStateWrite(asObject(args[0]), text(args[1]));
+      case "agent.skills.editFrontmatter":
+        return await this.skillMutate({
+          action: "edit",
+          skillMdPath: text(args[0]),
+          edits: asArray(args[1]).map((entry) => asObject(entry)),
+        });
+      case "agent.skills.remove":
+        return await this.skillMutate({ action: "trash", skillDir: text(args[0]) });
       case "studio.load":
         return await this.studioLoad();
       case "studio.save":
