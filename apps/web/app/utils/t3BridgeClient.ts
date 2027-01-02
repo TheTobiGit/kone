@@ -10,6 +10,7 @@ import type {
   KoneJevApi,
   KoneAgentApi,
   KoneAgentHistoryApi,
+  AgentInventory,
   KoneAgentInventoryApi,
   KoneAgentSkillsApi,
   KoneAgentQuotaApi,
@@ -1811,8 +1812,32 @@ export function createT3KoneAgentApiParts(
   };
   // SAFETY: readSkill satisfies the inventory detail contract; scan and the
   // rest pass through from the fallback unchanged.
+  // oxlint-disable-next-line anti-slop/no-unknown-parameters -- the daemon's error channel is untyped by definition; instanceof narrowing is the parse.
+  const inventoryUnavailable = (error: unknown): boolean =>
+    error instanceof Error && error.message.includes("Unknown request tag: kone.inventoryScan");
+  const canonicalScan = async (projectPath: string | string[] | null): Promise<AgentInventory> => {
+    try {
+      if (directBackend) {
+        return (await directOrDaemon(
+          () => directBackend.inventoryScan({
+            projectPaths: Array.isArray(projectPath)
+              ? projectPath.filter((p): p is string => typeof p === "string")
+              : typeof projectPath === "string" && projectPath !== ""
+                ? [projectPath]
+                : [],
+          }),
+          () => call("inventory.scan", [projectPath]),
+        )) as AgentInventory;
+      }
+      return (await call("inventory.scan", [projectPath])) as AgentInventory;
+    } catch (error) {
+      if (!inventoryUnavailable(error) || !fallback?.inventory?.scan) throw error;
+      return await fallback.inventory.scan(projectPath);
+    }
+  };
   const inventory = {
     ...fallback?.inventory,
+    scan: canonicalScan,
     readSkill: async (skillMdPath: string): Promise<SkillDetail | null> => {
       const detail = await canonicalReadSkill(skillMdPath);
       if (detail) return detail;

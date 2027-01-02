@@ -1773,6 +1773,11 @@ export class T3KoneBackend {
     return asObject(result);
   }
 
+  async inventoryScan(input: Wire): Promise<Wire> {
+    const result = await this.rpc.call("kone.inventoryScan", input);
+    return asObject(result);
+  }
+
   async serverHomeDirectory(): Promise<string | null> {
     const config = asObject(await this.rpc.call("server.getConfig", {}));
     const home = text(config.homeDirectory);

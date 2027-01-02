@@ -215,6 +215,17 @@ class T3RpcClient {
 }
 
 class KoneT3Backend extends T3KoneBackend {
+  private async inventoryScanNormalized(input: string | string[] | null): Promise<Wire> {
+    // Legacy clients pass the project path bare; canonical wants the input object.
+    const paths =
+      typeof input === "string" && input !== ""
+        ? [input]
+        : Array.isArray(input)
+          ? input.filter((p): p is string => typeof p === "string")
+          : [];
+    return await this.inventoryScan({ projectPaths: paths });
+  }
+
   private readonly cancellingWorkspaces = new Set<string>();
 
   constructor(
@@ -578,6 +589,8 @@ class KoneT3Backend extends T3KoneBackend {
         return await this.jevRoute(asObject(args[0]));
       case "jev.status":
         return await this.jevStatus();
+      case "inventory.scan":
+        return await this.inventoryScanNormalized(args[0]);
       case "fs.home":
         return await this.serverHomeDirectory();
       case "agent.showAttachmentInFolder":
