@@ -95,6 +95,7 @@ export default defineNuxtPlugin({
     // carries the full agent API; unmigrated methods are passed through when present.
     const {
       api: agent,
+      canonicalSignIn,
       overrides,
       historyOverrides,
       roster,
@@ -198,6 +199,7 @@ export default defineNuxtPlugin({
       // top-level one — the legacy type carries it in both places.
       git: { ...(base as { git?: object } | null)?.git, ...git, github: mergedGithub as never },
       fs: { ...(base as { fs?: object } | null)?.fs, ...fs },
+      canonicalSignIn,
     } as KoneDesktopApi;
     let replaced = false;
     try {

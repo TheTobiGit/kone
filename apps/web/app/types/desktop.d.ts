@@ -4385,7 +4385,71 @@ export type KoneProjectEntry = {
   lastOpenedAt: number | null;
 };
 
+/** One structured interaction the server-side auth flow is waiting on. */
+export type CanonicalAuthInteraction =
+  | {
+      type: "browser";
+      id: string;
+      url: string;
+      requiresConsent: boolean;
+      acceptsCallback: boolean;
+      callbackKind: "url" | "code" | null;
+    }
+  | { type: "deviceCode"; id: string; url: string; userCode: string }
+  | { type: "terminal"; id: string; output: string }
+  | {
+      type: "credentials";
+      id: string;
+      fields: Array<{ name: string; label: string; secret: boolean }>;
+    }
+  | { type: "plaintextStorage"; id: string };
+
+/** The server-side auth state machine for one provider instance, parsed at
+ *  the bridge boundary. */
+export type CanonicalAuthMethod = {
+  id: string;
+  name: string;
+  description: string | null;
+  /** "agent" methods are browser/device flows; "credentials" collect a key. */
+  type: string;
+};
+
+export type CanonicalAuthState = {
+  phase: "idle" | "starting" | "waiting" | "verifying" | "succeeded" | "failed" | "cancelled";
+  flowId: string | null;
+  authorizationUrl: string | null;
+  message: string | null;
+  methods: CanonicalAuthMethod[];
+  interaction: CanonicalAuthInteraction | null;
+};
+
+/** The canonical server-driven provider sign-in surface, present only in
+ *  T3-direct mode. The auth state machine lives on the server; the client
+ *  subscribes, starts, answers interactions and cancels. */
+export type CanonicalSignInApi = {
+  available: boolean;
+  start: (instanceId: string, methodId?: string) => Promise<CanonicalAuthState>;
+  respond: (input: {
+    instanceId: string;
+    flowId: string;
+    interactionId: string;
+    response:
+      | { type: "browser"; action: "accept" | "decline" }
+      | { type: "terminal"; data: string }
+      | { type: "credentials"; values: Record<string, string> }
+      | { type: "plaintextStorage"; allow: boolean };
+  }) => Promise<CanonicalAuthState>;
+  complete: (input: { instanceId: string; flowId: string; callbackUrl: string }) => Promise<CanonicalAuthState>;
+  cancel: (input: { instanceId: string; flowId: string }) => Promise<CanonicalAuthState>;
+  /** Null in daemon mode: the desktop shell keeps its PTY sign-in there. */
+  subscribe: (
+    instanceId: string,
+    onState: (state: CanonicalAuthState) => void,
+  ) => (() => void) | null;
+};
+
 export type KoneDesktopApi = {
+  canonicalSignIn?: CanonicalSignInApi;
   platform: string;
   /** Hands the chosen appearance to the shell so native chrome follows it.
    *  `state` additionally mirrors which theme is painted, the scheme it

@@ -1814,6 +1814,26 @@ export class T3KoneBackend {
     return asObject(await this.rpc.call("provider.auth.cancel", input));
   }
 
+  /** Stream the auth state machine for one provider instance until `unsubscribed`
+   *  fires or the stream ends. Returns the unsubscribe fn. */
+  providerAuthSubscribe(instanceId: string, onState: (state: Wire) => void): () => void {
+    let active = true;
+    void this.rpc.subscribe(
+      "provider.auth.subscribe",
+      { instanceId },
+      (values) => {
+        if (!active) return;
+        for (const value of values) {
+          const state = asObject(value);
+          if (Object.keys(state).length > 0) onState(state);
+        }
+      },
+    ).catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }
+
   async serverHomeDirectory(): Promise<string | null> {
     const config = asObject(await this.rpc.call("server.getConfig", {}));
     const home = text(config.homeDirectory);

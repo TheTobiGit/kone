@@ -69,6 +69,9 @@ import type {
   TurnStartResult,
   UserInputAnswers,
   UserInputAnswerAttachments,
+  CanonicalAuthInteraction,
+  CanonicalAuthState,
+  CanonicalSignInApi,
 } from "~/types/desktop";
 import { createT3DirectRpcClient, type T3DirectTicketMint } from "~/utils/t3DirectRpcClient";
 import { mergeStudioLocalState, studioClientId } from "~/utils/studioLocalStore";
@@ -103,6 +106,7 @@ type JsonResult = { ok: true; result: unknown } | { ok: false; error?: string };
 
 export type T3KoneAgentApiParts = {
   api: KoneAgentApi;
+  canonicalSignIn: CanonicalSignInApi;
   overrides: Partial<KoneAgentApi>;
   historyOverrides: Partial<KoneAgentHistoryApi>;
   roster: KoneRosterApi;
@@ -2634,6 +2638,150 @@ export function createT3KoneAgentApiParts(
     return rows;
   };
 
+  /* Canonical provider sign-in driver. The auth state machine lives server-side:
+   * subscribe streams ProviderAuthState per instance, start/respond/complete/
+   * cancel drive it, and interactions arrive inside the state. Kone provider
+   * kinds map 1:1 onto canonical instance ids for the shared providers. The
+   * wire states are parsed here once so the composable consumes typed shapes. */
+  /* Wire parsing for canonical auth states. The server encodes answers through
+   * the canonical ProviderAuthState schema, so the shapes below are
+   * schema-mirrored field-for-field by construction — the SAFETY assertions
+   * carry exactly that boundary contract, matching how the rest of this file
+   * reads wire data. */
+  const parseAuthInteraction = (raw: Wire): CanonicalAuthInteraction | null => {
+    if (!raw || raw.constructor !== Object) return null;
+    // SAFETY: canonical interaction variants are discriminated on `type` with
+    // the variant-specific fields the server schema guarantees per variant.
+    const id = raw.id as string;
+    if (!id) return null;
+    if (raw.type === "browser") {
+      // SAFETY: browser interactions carry url/requiresConsent/acceptsCallback
+      // per the canonical schema's browser variant.
+      return {
+        type: "browser",
+        id,
+        url: raw.url as string,
+        requiresConsent: raw.requiresConsent === true,
+        acceptsCallback: raw.acceptsCallback === true,
+        callbackKind: raw.callbackKind === "url" ? "url" : raw.callbackKind === "code" ? "code" : null,
+      };
+    }
+    if (raw.type === "deviceCode") {
+      // SAFETY: device-code interactions carry url/userCode per the canonical
+      // schema's deviceCode variant.
+      return { type: "deviceCode", id, url: raw.url as string, userCode: raw.userCode as string };
+    }
+    if (raw.type === "terminal") {
+      // SAFETY: terminal interactions carry accumulated output per the
+      // canonical schema's terminal variant; absent output reads as empty.
+      return { type: "terminal", id, output: (raw.output as string | undefined) ?? "" };
+    }
+    if (raw.type === "credentials") {
+      // SAFETY: credential interactions carry the fields array per the
+      // canonical schema's credentials variant; each field validates
+      // name/label/secret.
+      const rawFields = (raw.fields as Wire[] | undefined) ?? [];
+      return {
+        type: "credentials",
+        id,
+        fields: rawFields.flatMap((field: Wire) => {
+          if (!field || field.constructor !== Object) return [];
+          if (!field.name || !field.label) return [];
+          // SAFETY: field entries carry name/label strings and a secret flag
+          // per the canonical schema.
+          return [{ name: field.name as string, label: field.label as string, secret: field.secret === true }];
+        }),
+      };
+    }
+    if (raw.type === "plaintextStorage") return { type: "plaintextStorage", id };
+    return null;
+  };
+
+  const parseAuthState = (raw: Wire): CanonicalAuthState => {
+    const phase = raw?.phase;
+    const valid =
+      phase === "idle" || phase === "starting" || phase === "waiting" || phase === "verifying" ||
+      phase === "succeeded" || phase === "failed" || phase === "cancelled";
+    return {
+      // SAFETY: the phase string is validated against the canonical union
+      // immediately above; anything else reads as idle, the safe default.
+      phase: valid ? (phase as CanonicalAuthState["phase"]) : "idle",
+      // SAFETY: flowId is an optional string per the canonical schema; absent
+      // or empty reads as null.
+      flowId: (raw?.flowId as string | undefined) || null,
+      // SAFETY: authorizationUrl is an optional string per the canonical schema.
+      authorizationUrl: (raw?.authorizationUrl as string | undefined) || null,
+      // SAFETY: message is an optional string per the canonical schema.
+      message: (raw?.message as string | undefined) || null,
+      // SAFETY: methods arrive as the canonical ProviderAuthMethod array when
+      // the flow offers a choice; each entry carries id/name per the schema.
+      methods: ((raw?.methods as Wire[] | undefined) ?? []).flatMap((method: Wire) => {
+        if (!method || method.constructor !== Object || !method.id) return [];
+        // SAFETY: each method entry carries id/name/description/type per the
+        // canonical ProviderAuthMethod schema; name/type fall back to the id
+        // and "agent" when the server omits the optional fields.
+        return [{
+          id: method.id as string,
+          name: (method.name as string | undefined) ?? (method.id as string),
+          description: (method.description as string | undefined) ?? null,
+          type: (method.type as string | undefined) ?? "agent",
+        }];
+      }),
+      interaction: parseAuthInteraction(raw?.interaction),
+    };
+  };
+
+  const canonicalSignIn: CanonicalSignInApi = {
+    start: async (instanceId, methodId) =>
+      parseAuthState(
+        await (directBackend
+          ? directOrDaemon(
+              () => directBackend.providerAuthStart(methodId ? { instanceId, methodId } : { instanceId }),
+              () => call("providerSignIn.authStart", [methodId ? { instanceId, methodId } : { instanceId }]),
+            )
+          : call("providerSignIn.authStart", [methodId ? { instanceId, methodId } : { instanceId }])),
+      ),
+    respond: async (input) =>
+      parseAuthState(
+        await (directBackend
+          ? directOrDaemon(
+              () => directBackend.providerAuthRespond(input),
+              () => call("providerSignIn.authRespond", [input]),
+            )
+          : call("providerSignIn.authRespond", [input])),
+      ),
+    complete: async (input) =>
+      parseAuthState(
+        await (directBackend
+          ? directOrDaemon(
+              () => directBackend.providerAuthComplete(input),
+              () => call("providerSignIn.authComplete", [input]),
+            )
+          : call("providerSignIn.authComplete", [input])),
+      ),
+    cancel: async (input) =>
+      parseAuthState(
+        await (directBackend
+          ? directOrDaemon(
+              () => directBackend.providerAuthCancel(input),
+              () => call("providerSignIn.authCancel", [input]),
+            )
+          : call("providerSignIn.authCancel", [input])),
+      ),
+    /** Direct mode streams server-side. Daemon mode has no stream relay for
+     *  this surface — but daemon mode is the desktop shell, where the legacy
+     *  PTY sign-in still works, so the modal falls back there instead. Null
+     *  means "use the legacy driver". */
+    subscribe: (instanceId, onState) => {
+      if (!directBackend) return null;
+      return directBackend.providerAuthSubscribe(instanceId, (raw) => {
+        onState(parseAuthState(raw));
+      });
+    },
+    /** Whether the canonical driver can run here at all: direct mode only. */
+    available: directBackend != null,
+  };
+
   // SAFETY: every method not overridden here is deliberately still served by
   // the existing bridge while the migration is feature-flagged.
   const api = {
@@ -2652,6 +2800,7 @@ export function createT3KoneAgentApiParts(
 
   return {
     api,
+    canonicalSignIn,
     overrides,
     historyOverrides,
     roster,
